@@ -1,0 +1,18 @@
+{
+  "joins": {
+    "name": "stats_joins",
+    "id": "1583893557419180096"
+  },
+  "today": {
+    "name": "stats_today",
+    "id": "1583893562465198233"
+  },
+  "week": {
+    "name": "stats_week",
+    "id": "1583893563916296405"
+  },
+  "month": {
+    "name": "stats_month",
+    "id": "1583893566470488084"
+  }
+}

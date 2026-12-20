@@ -1,0 +1,30 @@
+{
+  "members": {
+    "name": "serverinfo_members",
+    "id": "1583892246342799422"
+  },
+  "created": {
+    "name": "serverinfo_created",
+    "id": "1583892248204939325"
+  },
+  "owner": {
+    "name": "serverinfo_owner",
+    "id": "1583892250105090230"
+  },
+  "lightning": {
+    "name": "serverinfo_lightning",
+    "id": "1583892251682279505"
+  },
+  "roles": {
+    "name": "serverinfo_roles",
+    "id": "1583892252885917809"
+  },
+  "emojis": {
+    "name": "serverinfo_emojis",
+    "id": "1583892255037460480"
+  },
+  "boost": {
+    "name": "serverinfo_boost",
+    "id": "1583892256891609108"
+  }
+}

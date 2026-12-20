@@ -1,0 +1,7 @@
+node_modules/
+.env
+message-counts.sqlite*
+ticket-points.sqlite*
+staff-strikes.sqlite*
+*.sqlite*
+.bot-check-*/

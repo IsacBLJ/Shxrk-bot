@@ -1,0 +1,55 @@
+{
+  "guildId": "1521119752410632315",
+  "panelEmoji": {
+    "name": "Monster_Spawner_JE4",
+    "id": "1550899199690801223",
+    "animated": false
+  },
+  "emojis": {
+    "skeleton": {
+      "name": "mcskeletonhead",
+      "id": "1550899151074627584",
+      "animated": false
+    },
+    "iron-golem": {
+      "name": "mcirongolemhead",
+      "id": "1550899179264417792",
+      "animated": false
+    },
+    "creeper": {
+      "name": "mccreeperhead",
+      "id": "1550899190664659004",
+      "animated": false
+    },
+    "zombified-piglin": {
+      "name": "mczombiepiglin",
+      "id": "1550899143579537518",
+      "animated": false
+    },
+    "blaze": {
+      "name": "mcblazehead",
+      "id": "1550899166992138321",
+      "animated": false
+    },
+    "cow": {
+      "name": "mccouwhead",
+      "id": "1550899184893431938",
+      "animated": false
+    },
+    "pig": {
+      "name": "mcpig",
+      "id": "1550899130992431186",
+      "animated": false
+    },
+    "zombie": {
+      "name": "mcombiehead",
+      "id": "1550899172989735084",
+      "animated": false
+    },
+    "spider": {
+      "name": "spmcspiderhead",
+      "id": "1550899158393823253",
+      "animated": false
+    }
+  }
+}

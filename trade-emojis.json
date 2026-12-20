@@ -1,0 +1,22 @@
+{
+  "history": {
+    "name": "market_history",
+    "id": "1583902344997765190"
+  },
+  "price": {
+    "name": "market_price",
+    "id": "1583902346486882394"
+  },
+  "trade": {
+    "name": "market_trade",
+    "id": "1583902348055552143"
+  },
+  "chart": {
+    "name": "market_chart",
+    "id": "1583902350198833202"
+  },
+  "star": {
+    "name": "market_star",
+    "id": "1584253514769637386"
+  }
+}

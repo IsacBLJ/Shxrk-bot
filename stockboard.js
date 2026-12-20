@@ -1,0 +1,434 @@
+import { ActionRowBuilder, ButtonBuilder, ButtonStyle, ContainerBuilder, MessageFlags, ModalBuilder,
+  SectionBuilder, SeparatorBuilder, SlashCommandBuilder, TextDisplayBuilder, TextInputBuilder, TextInputStyle } from 'discord.js';
+
+const INTERVAL = 24 * 60 * 60 * 1000;
+const noPings = { parse: [] };
+const testDrafts = new Map();
+export const stockCommands = [
+  new SlashCommandBuilder().setName('stockboard').setDescription('Post the Spawner Team stock board.'),
+  new SlashCommandBuilder().setName('stockcheck').setDescription('Send a stock check to the Spawner Team and Trusted members now.'),
+];
+export function initStockboard(db) {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS stock_rounds (id INTEGER PRIMARY KEY AUTOINCREMENT, guild_id TEXT NOT NULL, started INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS stock_schedule (guild_id TEXT PRIMARY KEY, next_at INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS stock_drafts (round_id INTEGER NOT NULL, user_id TEXT NOT NULL, key TEXT NOT NULL,
+      quantity INTEGER NOT NULL, PRIMARY KEY(round_id, user_id, key));
+    CREATE TABLE IF NOT EXISTS stock_submissions (round_id INTEGER NOT NULL, user_id TEXT NOT NULL, submitted INTEGER NOT NULL,
+      PRIMARY KEY(round_id, user_id));
+    CREATE TABLE IF NOT EXISTS stock_boards (guild_id TEXT NOT NULL, channel_id TEXT NOT NULL, message_id TEXT PRIMARY KEY);
+    CREATE TABLE IF NOT EXISTS stock_inventory (guild_id TEXT NOT NULL, user_id TEXT NOT NULL, key TEXT NOT NULL,
+      quantity INTEGER NOT NULL, updated_at INTEGER NOT NULL, PRIMARY KEY(guild_id, user_id, key));
+    CREATE TABLE IF NOT EXISTS stock_migrations (name TEXT PRIMARY KEY);
+    CREATE TABLE IF NOT EXISTS stock_trade_prompts (guild_id TEXT NOT NULL, trade_id INTEGER NOT NULL,
+      user_id TEXT NOT NULL, key TEXT NOT NULL, status TEXT NOT NULL, created_at INTEGER NOT NULL,
+      PRIMARY KEY(guild_id, trade_id));
+    CREATE TABLE IF NOT EXISTS stock_ticket_boards (guild_id TEXT NOT NULL, channel_id TEXT NOT NULL,
+      message_id TEXT PRIMARY KEY, key TEXT NOT NULL, page INTEGER NOT NULL);
+  `);
+  // Preserve the currently published round when upgrading an existing database.
+  db.exec(`INSERT OR IGNORE INTO stock_inventory (guild_id, user_id, key, quantity, updated_at)
+    SELECT r.guild_id, d.user_id, d.key, d.quantity, s.submitted FROM stock_drafts d
+    JOIN stock_rounds r ON r.id = d.round_id
+    JOIN stock_submissions s ON s.round_id = d.round_id AND s.user_id = d.user_id
+    WHERE NOT EXISTS (SELECT 1 FROM stock_migrations WHERE name = 'inventory-v1')
+      AND r.id = (SELECT MAX(r2.id) FROM stock_rounds r2 WHERE r2.guild_id = r.guild_id);
+    INSERT OR IGNORE INTO stock_migrations VALUES ('inventory-v1');`);
+  if (!db.prepare("SELECT 1 FROM stock_migrations WHERE name = 'daily-check-v1'").get()) {
+    db.exec(`UPDATE stock_schedule SET next_at = COALESCE(
+      (SELECT MAX(started) + 86400000 FROM stock_rounds WHERE stock_rounds.guild_id = stock_schedule.guild_id),
+      next_at + 43200000);
+      INSERT INTO stock_migrations VALUES ('daily-check-v1');`);
+  }
+}
+const types = (db, guild) => db.prepare('SELECT key, name, hidden FROM spawners WHERE guild_id = ? ORDER BY rowid').all(guild);
+const roles = (db, guild) => db.prepare('SELECT primary_role, trusted_role FROM market_settings WHERE guild_id = ?').get(guild) ?? {};
+const eligible = (member, role) => Boolean(member && !member.user.bot &&
+  ((role.primary_role && member.roles.cache.has(role.primary_role)) || (role.trusted_role && member.roles.cache.has(role.trusted_role))));
+const row = (...buttons) => new ActionRowBuilder().addComponents(buttons);
+const button = (id, label, style = ButtonStyle.Secondary) => new ButtonBuilder().setCustomId(id).setLabel(label).setStyle(style);
+const reply = (i, content) => i.reply({ content, ...(i.guildId ? { flags: MessageFlags.Ephemeral } : {}), allowedMentions: noPings });
+const latest = (db, guild) => db.prepare('SELECT * FROM stock_rounds WHERE guild_id = ? ORDER BY id DESC LIMIT 1').get(guild);
+const groups = list => Array.from({ length: Math.ceil(list.length / 5) }, (_, n) => list.slice(n * 5, n * 5 + 5));
+
+export function reportedStock(db, guild) {
+  const rows = db.prepare('SELECT key, SUM(quantity) AS quantity FROM stock_inventory WHERE guild_id = ? GROUP BY key').all(guild);
+  return new Map(rows.map(r => [r.key, r.quantity]));
+}
+
+export function saveMemberStock(db, guild, user, key, quantity, now = Date.now()) {
+  if (!Number.isSafeInteger(quantity) || quantity < 0 || quantity > 10000000) throw new RangeError('Invalid stock quantity');
+  db.prepare(`INSERT INTO stock_inventory (guild_id, user_id, key, quantity, updated_at) VALUES (?, ?, ?, ?, ?)
+    ON CONFLICT(guild_id, user_id, key) DO UPDATE SET quantity = excluded.quantity, updated_at = excluded.updated_at`)
+    .run(guild, user, key, quantity, now);
+}
+function remainingPrompt(guild, trade, name) {
+  return { flags: MessageFlags.IsComponentsV2, allowedMentions: noPings, components: [
+    new ContainerBuilder().setAccentColor(0xd4af37)
+      .addTextDisplayComponents(new TextDisplayBuilder().setContent('## Trade complete\nHow many **' + name + '** do you have left? Update your stock for trade #' + String(trade).padStart(4, '0') + '.'))
+      .addActionRowComponents(row(button('stock:remaining:' + guild + ':' + trade, 'Update remaining stock', ButtonStyle.Primary)))
+  ] };
+}
+export async function requestRemainingStock(client, db, guildId, trade, user, key) {
+  if (!user) return false;
+  const guild = await client.guilds.fetch(guildId);
+  const member = await guild.members.fetch(user).catch(() => null);
+  const type = types(db, guildId).find(t => t.key === key);
+  if (!type || member?.id !== user || !eligible(member, roles(db, guildId))) return false;
+  const result = db.prepare("INSERT OR IGNORE INTO stock_trade_prompts VALUES (?, ?, ?, ?, 'pending', ?)").run(guildId, trade, user, key, Date.now());
+  if (!result.changes) return false;
+  try { await member.send(remainingPrompt(guildId, trade, type.name)); }
+  catch { console.warn('Remaining stock DM could not be delivered for trade', trade); }
+  return true;
+}
+async function handleRemainingStock(i, db, icon, onChange) {
+  const [, action, guildId, rawTrade] = i.customId.split(':');
+  const trade = Number(rawTrade);
+  const prompt = db.prepare("SELECT * FROM stock_trade_prompts WHERE guild_id = ? AND trade_id = ? AND status = 'pending'").get(guildId, trade);
+  if (!prompt || prompt.user_id !== i.user.id) { await reply(i, 'This stock update is unavailable.'); return true; }
+  let member;
+  try { member = await (await i.client.guilds.fetch(guildId)).members.fetch(i.user.id); } catch {}
+  if (!member || member.id !== i.user.id || !eligible(member, roles(db, guildId))) {
+    await reply(i, 'Only the trader can update this stock.'); return true;
+  }
+  const type = types(db, guildId).find(t => t.key === prompt.key);
+  if (!type) { await reply(i, 'This spawner is no longer configured.'); return true; }
+  if (action === 'remaining' && i.isButton()) {
+    const saved = db.prepare('SELECT quantity FROM stock_inventory WHERE guild_id = ? AND user_id = ? AND key = ?').get(guildId, i.user.id, prompt.key);
+    const input = new TextInputBuilder().setCustomId('quantity').setLabel('How many do you have left?')
+      .setStyle(TextInputStyle.Short).setRequired(true).setMaxLength(8).setPlaceholder('Enter remaining quantity');
+    if (saved) input.setValue(String(saved.quantity));
+    await i.showModal(new ModalBuilder().setCustomId('stock:remaining-save:' + guildId + ':' + trade)
+      .setTitle(type.name.slice(0, 45)).addComponents(row(input)));
+    return true;
+  }
+  if (action === 'remaining-save' && i.isModalSubmit()) {
+    const raw = i.fields.getTextInputValue('quantity').trim();
+    if (!/^\d+$/.test(raw) || Number(raw) > 10000000) {
+      await reply(i, 'Enter a whole number from 0 to 10,000,000.'); return true;
+    }
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const changed = db.prepare("UPDATE stock_trade_prompts SET status = 'saved' WHERE guild_id = ? AND trade_id = ? AND status = 'pending'").run(guildId, trade);
+      if (!changed.changes) { db.exec('ROLLBACK'); await reply(i, 'This stock update was already saved.'); return true; }
+      saveMemberStock(db, guildId, i.user.id, prompt.key, Number(raw));
+      db.exec('COMMIT');
+    } catch (error) { db.exec('ROLLBACK'); throw error; }
+    await reply(i, 'Your remaining stock was saved and the panel will update.');
+    void refreshStockBoards(i.client, db, guildId, icon);
+    if (onChange) void onChange();
+    return true;
+  }
+  await reply(i, 'This stock update is unavailable.'); return true;
+}
+export function stockResetTime(db, guild) {
+  return db.prepare('SELECT next_at FROM stock_schedule WHERE guild_id = ?').get(guild)?.next_at ?? null;
+}
+
+export function stockCheckPanel(db, guild, round, user, submitted = false) {
+  const display = text => new TextDisplayBuilder().setContent(text);
+  const panel = new ContainerBuilder().setAccentColor(0xd4af37)
+    .addTextDisplayComponents(display('## Stock check\nSet your available quantity for each spawner you own.'))
+    .addSeparatorComponents(new SeparatorBuilder().setDivider(true).setSpacing(1));
+  const list = types(db, guild).filter(t => !t.hidden);
+  const saved = new Map(db.prepare('SELECT key, quantity FROM stock_drafts WHERE round_id = ? AND user_id = ?')
+    .all(round, user).map(entry => [entry.key, entry.quantity]));
+  for (const type of list) {
+    panel.addSectionComponents(new SectionBuilder()
+      .addTextDisplayComponents(display('**' + type.name + '**' + (saved.has(type.key) ? ' · ' + saved.get(type.key).toLocaleString('en-US') : '')))
+      .setButtonAccessory(button('stock:set:' + guild + ':' + round + ':' + type.key, 'Set stock', ButtonStyle.Secondary).setDisabled(submitted)));
+  }
+  if (!list.length) panel.addTextDisplayComponents(display('No spawners are currently available.'));
+  panel.addSeparatorComponents(new SeparatorBuilder().setDivider(true).setSpacing(1))
+    .addActionRowComponents(row(button('stock:submit:' + guild + ':' + round, submitted ? 'Submitted' : 'Submit stock',
+      ButtonStyle.Success).setDisabled(submitted || !list.length)))
+    .addTextDisplayComponents(display('-# ' + (submitted ? 'Your stock was submitted.' : 'Leave unfilled spawners at zero · Every 24 hours')));
+  return { flags: MessageFlags.IsComponentsV2, components: [panel], allowedMentions: noPings };
+}
+
+// A private test panel never writes to the live stock tables.
+export function stockTestPanel(db, guild, user, values = new Map(), submitted = false) {
+  const payload = stockCheckPanel(db, guild, -1, user, submitted);
+  const panel = payload.components[0].toJSON();
+  panel.components[0].content = '## Stock check · TEST\nEnter quantities to test the buttons. This will not update the Stockboard.';
+  for (const component of panel.components) {
+    if (component.type === 9) {
+      const key = component.accessory.custom_id.split(':').at(-1);
+      component.accessory.custom_id = 'stock:testset:' + guild + ':' + user + ':' + key;
+      if (values.has(key)) component.components[0].content += ' · ' + values.get(key).toLocaleString('en-US');
+    }
+    if (component.type === 1) component.components[0].custom_id = 'stock:testsubmit:' + guild + ':' + user;
+  }
+  payload.components = [panel];
+  return payload;
+}
+
+async function handleStockTest(i, db) {
+  const [, action, guild, owner, key] = i.customId.split(':');
+  if (i.user.id !== owner) { await reply(i, 'This test belongs to another member.'); return true; }
+  const sessionKey = guild + ':' + owner;
+  let state = testDrafts.get(sessionKey);
+  if (!state || state.expires < Date.now()) {
+    state = { values: new Map(), expires: Date.now() + 1800000 };
+    testDrafts.set(sessionKey, state);
+  }
+  const type = types(db, guild).find(t => !t.hidden && t.key === key);
+  if (action === 'testset' && i.isButton() && type) {
+    const input = new TextInputBuilder().setCustomId('quantity').setLabel('Available quantity')
+      .setStyle(TextInputStyle.Short).setRequired(false).setMaxLength(8).setPlaceholder('Leave blank for zero');
+    if (state.values.has(key)) input.setValue(String(state.values.get(key)));
+    await i.showModal(new ModalBuilder().setCustomId('stock:testquantity:' + guild + ':' + owner + ':' + key)
+      .setTitle(type.name.slice(0, 45)).addComponents(row(input)));
+    return true;
+  }
+  if (action === 'testquantity' && i.isModalSubmit() && type) {
+    const raw = i.fields.getTextInputValue('quantity').trim();
+    if (raw && (!/^\d+$/.test(raw) || Number(raw) > 10000000)) {
+      await reply(i, 'Enter a whole number from 0 to 10,000,000.'); return true;
+    }
+    if (Number(raw) > 0) state.values.set(key, Number(raw)); else state.values.delete(key);
+    await i.update(stockTestPanel(db, guild, owner, state.values)); return true;
+  }
+  if (action === 'testsubmit' && i.isButton()) {
+    await i.update(stockTestPanel(db, guild, owner, state.values, true));
+    testDrafts.delete(sessionKey);
+    return true;
+  }
+  await reply(i, 'This test control is unavailable.'); return true;
+}
+
+export function stockBoardPanel(db, guild, icon = () => '📦') {
+  const round = latest(db, guild);
+  const stock = reportedStock(db, guild);
+  const count = round ? db.prepare('SELECT COUNT(*) AS count FROM stock_submissions WHERE round_id = ?').get(round.id).count : 0;
+  const text = new TextDisplayBuilder().setContent('## 📦 Spawner Stockboard\n' +
+    types(db, guild).map(t => icon(guild, t.key) + ' **' + t.name + '** · ' + (stock.get(t.key) ?? 0).toLocaleString('en-US')).join('\n') +
+    '\n-# ' + count + ' member' + (count === 1 ? '' : 's') + ' submitted' + (round ? ' · Last check <t:' + Math.floor(round.started / 1000) + ':R>' : ''));
+  return { flags: MessageFlags.IsComponentsV2, components: [new ContainerBuilder().setAccentColor(0xd4af37).addTextDisplayComponents(text)], allowedMentions: noPings };
+}
+const TICKET_STOCK_PAGE = 25;
+export function ticketStockPanel(db, guild, key, icon = () => '📦', page = 0) {
+  const type = types(db, guild).find(t => t.key === key);
+  const entries = db.prepare(`SELECT s.user_id, s.quantity, i.ign FROM stock_inventory s
+    LEFT JOIN spawner_staff_igns i ON i.guild_id = s.guild_id AND i.user_id = s.user_id
+    WHERE s.guild_id = ? AND s.key = ? AND s.quantity > 0 ORDER BY s.quantity DESC, s.user_id`).all(guild, key);
+  const total = entries.reduce((sum, entry) => sum + entry.quantity, 0);
+  const pages = Math.max(1, Math.ceil(entries.length / TICKET_STOCK_PAGE));
+  const current = Math.min(Math.max(0, page), pages - 1);
+  const lines = entries.slice(current * TICKET_STOCK_PAGE, (current + 1) * TICKET_STOCK_PAGE)
+    .map(entry => '<@' + entry.user_id + '> · **' + entry.quantity.toLocaleString('en-US') + '** · IGN: ' + (entry.ign ?? 'Not set'));
+  const content = '## ' + icon(guild, key) + ' ' + (type?.name ?? key) + ' Stockboard\n' +
+    '**Total spawners in stock** · ' + total.toLocaleString('en-US') + '\n' +
+    (lines.length ? lines.join('\n') : 'No stock has been reported for this spawner.') +
+    (pages > 1 ? '\n-# Page ' + (current + 1) + '/' + pages : '');
+  const panel = new ContainerBuilder().setAccentColor(0xd4af37).addTextDisplayComponents(new TextDisplayBuilder().setContent(content));
+  if (pages > 1) panel.addActionRowComponents(row(
+    button('stock:ticketpage:' + guild + ':' + key + ':' + (current - 1), 'Previous').setDisabled(current === 0),
+    button('stock:ticketpage:' + guild + ':' + key + ':' + (current + 1), 'Next').setDisabled(current === pages - 1)));
+  return { flags: MessageFlags.IsComponentsV2, allowedMentions: noPings, components: [panel] };
+}
+export async function sendTicketStockBoard(db, guild, channel, key, icon) {
+  const message = await channel.send(ticketStockPanel(db, guild, key, icon));
+  db.prepare('INSERT OR REPLACE INTO stock_ticket_boards VALUES (?, ?, ?, ?, ?)').run(guild, channel.id, message.id, key, 0);
+}
+export async function refreshTicketStockBoards(client, db, guild, icon) {
+  for (const board of db.prepare('SELECT * FROM stock_ticket_boards WHERE guild_id = ?').all(guild)) {
+    try {
+      const channel = await client.channels.fetch(board.channel_id);
+      if (channel?.guildId !== guild) continue;
+      const message = await channel.messages.fetch(board.message_id);
+      await message.edit(ticketStockPanel(db, guild, board.key, icon, board.page));
+    } catch (error) {
+      if ([10003, 10008].includes(error.code)) db.prepare('DELETE FROM stock_ticket_boards WHERE message_id = ?').run(board.message_id);
+      else console.warn('Could not refresh ticket stockboard.', error.code ?? error.message);
+    }
+  }
+}
+export async function refreshStockBoards(client, db, guild, icon) {
+  await refreshTicketStockBoards(client, db, guild, icon);
+  for (const board of db.prepare('SELECT * FROM stock_boards WHERE guild_id = ?').all(guild)) {
+    try {
+      const channel = await client.channels.fetch(board.channel_id);
+      if (channel?.guildId !== guild) continue;
+      const message = await channel.messages.fetch(board.message_id);
+      await message.edit(stockBoardPanel(db, guild, icon));
+    } catch (error) {
+      if ([10003, 10008].includes(error.code)) db.prepare('DELETE FROM stock_boards WHERE message_id = ?').run(board.message_id);
+      else console.warn('Could not refresh stock board.', error.code ?? error.message);
+    }
+  }
+}
+export async function startStockCheck(client, db, guildId, icon, onChange) {
+  const role = roles(db, guildId);
+  if (!role.primary_role || !role.trusted_role) return { error: 'Set both the primary Spawner Team and Trusted roles in /configurespawner first.' };
+  const guild = await client.guilds.fetch(guildId);
+  const members = await guild.members.fetch();
+  const targets = [...members.values()].filter(member => eligible(member, role));
+  const now = Date.now();
+  const round = Number(db.prepare('INSERT INTO stock_rounds (guild_id, started) VALUES (?, ?)').run(guildId, now).lastInsertRowid);
+  db.prepare(`INSERT OR IGNORE INTO stock_drafts (round_id, user_id, key, quantity)
+    SELECT ?, user_id, key, quantity FROM stock_inventory WHERE guild_id = ? AND quantity > 0`).run(round, guildId);
+  db.prepare('INSERT INTO stock_schedule VALUES (?, ?) ON CONFLICT(guild_id) DO UPDATE SET next_at = excluded.next_at').run(guildId, now + INTERVAL);
+  void refreshStockBoards(client, db, guildId, icon);
+  if (onChange) void onChange();
+  let sent = 0, failed = 0;
+  for (const member of targets) {
+    try {
+      await member.send(stockCheckPanel(db, guildId, round, member.id));
+      for (const pending of db.prepare("SELECT * FROM stock_trade_prompts WHERE guild_id = ? AND user_id = ? AND status = 'pending'").all(guildId, member.id)) {
+        const type = types(db, guildId).find(t => t.key === pending.key);
+        if (type) await member.send(remainingPrompt(guildId, pending.trade_id, type.name)).catch(() => {});
+      }
+      sent++;
+    } catch { failed++; }
+  }
+  return { sent, failed };
+}
+export async function tickStockChecks(client, db, guild, icon, onChange) {
+  const role = roles(db, guild);
+  if (!role.primary_role || !role.trusted_role) return;
+  const schedule = db.prepare('SELECT next_at FROM stock_schedule WHERE guild_id = ?').get(guild);
+  if (schedule && schedule.next_at > Date.now()) return;
+  if (activeChecks.has(guild)) return;
+  activeChecks.add(guild);
+  try { await startStockCheck(client, db, guild, icon, onChange); }
+  finally { activeChecks.delete(guild); }
+}
+
+const activeChecks = new Set();
+function entryControls(guild, round, list) {
+  const buttons = groups(list).map((_, index) =>
+    button('stock:page:' + guild + ':' + round + ':' + index, 'Enter stock ' + (index + 1), ButtonStyle.Primary));
+  buttons.push(button('stock:submit:' + guild + ':' + round, 'Submit stock', ButtonStyle.Success));
+  return [row(...buttons)];
+}
+export async function handleStockInteraction(i, db, canManage, icon, onChange) {
+  if (i.isChatInputCommand() && ['stockboard', 'stockcheck'].includes(i.commandName)) {
+    if (!i.guildId || !canManage(i.member, i.guildId)) {
+      await reply(i, 'Only spawner managers or bot admins can manage stock checks.'); return true;
+    }
+    if (i.commandName === 'stockboard') {
+      await i.reply(stockBoardPanel(db, i.guildId, icon));
+      const message = await i.fetchReply();
+      db.prepare('INSERT OR IGNORE INTO stock_boards VALUES (?, ?, ?)').run(i.guildId, i.channelId, message.id);
+    } else {
+      await i.deferReply({ flags: MessageFlags.Ephemeral });
+      if (activeChecks.has(i.guildId)) { await i.editReply('A stock check is already being sent.'); return true; }
+      activeChecks.add(i.guildId);
+      try {
+        const result = await startStockCheck(i.client, db, i.guildId, icon, onChange);
+        await i.editReply(result.error ?? 'Stock check DMs sent: ' + result.sent + ' · Failed: ' + result.failed);
+      } catch { await i.editReply('Could not send the stock check. Check member access and the bot’s member intent.'); }
+      finally { activeChecks.delete(i.guildId); }
+    }
+    return true;
+  }
+  if (!i.customId?.startsWith('stock:')) return false;
+  if (i.customId.startsWith('stock:test')) return handleStockTest(i, db);
+  if (i.customId.startsWith('stock:ticketpage:') && i.isButton()) {
+    const [, , guild, key, rawPage] = i.customId.split(':');
+    const board = db.prepare('SELECT * FROM stock_ticket_boards WHERE guild_id = ? AND channel_id = ? AND message_id = ? AND key = ?')
+      .get(guild, i.channelId, i.message?.id, key);
+    const page = Number(rawPage);
+    if (!board || i.guildId !== guild || !Number.isSafeInteger(page) || page < 0) {
+      await reply(i, 'This stockboard is unavailable.'); return true;
+    }
+    db.prepare('UPDATE stock_ticket_boards SET page = ? WHERE message_id = ?').run(page, board.message_id);
+    await i.update(ticketStockPanel(db, guild, key, icon, page)); return true;
+  }
+  if (i.customId.startsWith('stock:remaining')) return handleRemainingStock(i, db, icon, onChange);
+  const [, action, guildId, rawRound, rawPage] = i.customId.split(':');
+  const round = Number(rawRound);
+  const current = latest(db, guildId);
+  if (!current || current.id !== round) {
+    await reply(i, 'This stock check has ended. Use the latest stock check DM.'); return true;
+  }
+  let member;
+  try {
+    const guild = await i.client.guilds.fetch(guildId);
+    member = await guild.members.fetch(i.user.id);
+  } catch { await reply(i, 'I could not verify your server membership.'); return true; }
+  if (member.id !== i.user.id || !eligible(member, roles(db, guildId))) {
+    await reply(i, 'Only current Spawner Team or Trusted members can submit stock.'); return true;
+  }
+  if (db.prepare('SELECT 1 FROM stock_submissions WHERE round_id = ? AND user_id = ?').get(round, i.user.id)) {
+    await reply(i, 'You already submitted this stock check.'); return true;
+  }
+  const list = types(db, guildId).filter(t => !t.hidden);
+  const page = Number(rawPage);
+  const group = groups(list)[page];
+  const type = list.find(entry => entry.key === rawPage);
+  if (action === 'set' && i.isButton() && type) {
+    const saved = db.prepare('SELECT quantity FROM stock_drafts WHERE round_id = ? AND user_id = ? AND key = ?')
+      .get(round, i.user.id, type.key)?.quantity;
+    const input = new TextInputBuilder().setCustomId('quantity').setLabel('Available quantity')
+      .setStyle(TextInputStyle.Short).setRequired(false).setMaxLength(8).setPlaceholder('Leave blank for zero');
+    if (saved) input.setValue(String(saved));
+    const modal = new ModalBuilder().setCustomId('stock:quantity:' + guildId + ':' + round + ':' + type.key)
+      .setTitle(type.name.slice(0, 45)).addComponents(row(input));
+    await i.showModal(modal); return true;
+  }
+  if (action === 'quantity' && i.isModalSubmit() && type) {
+    const raw = i.fields.getTextInputValue('quantity').trim();
+    if (raw && (!/^\d+$/.test(raw) || Number(raw) > 10000000)) {
+      await reply(i, 'Enter a whole number from 0 to 10,000,000.'); return true;
+    }
+    db.prepare('DELETE FROM stock_drafts WHERE round_id = ? AND user_id = ? AND key = ?').run(round, i.user.id, type.key);
+    if (Number(raw) > 0) db.prepare('INSERT INTO stock_drafts VALUES (?, ?, ?, ?)').run(round, i.user.id, type.key, Number(raw));
+    if (i.isFromMessage?.()) await i.update(stockCheckPanel(db, guildId, round, i.user.id));
+    else await reply(i, 'Stock quantity saved.');
+    return true;
+  }
+  if (action === 'open' && i.isButton()) {
+    if (!list.length) { await reply(i, 'No spawner types are configured.'); return true; }
+    await i.reply({ content: 'Enter quantities for each type, then submit your stock. Leave types you do not have blank.',
+      components: entryControls(guildId, round, list), flags: i.guildId ? MessageFlags.Ephemeral : undefined, allowedMentions: noPings });
+    return true;
+  }
+  if (action === 'page' && i.isButton() && group) {
+    const modal = new ModalBuilder().setCustomId('stock:save:' + guildId + ':' + round + ':' + page)
+      .setTitle('Spawner stock · ' + (page + 1) + '/' + groups(list).length);
+    for (const type of group) {
+      const saved = db.prepare('SELECT quantity FROM stock_drafts WHERE round_id = ? AND user_id = ? AND key = ?')
+        .get(round, i.user.id, type.key)?.quantity;
+      const input = new TextInputBuilder().setCustomId(type.key).setLabel(type.name.slice(0, 45))
+        .setStyle(TextInputStyle.Short).setRequired(false).setMaxLength(8).setPlaceholder('Quantity, or leave blank');
+      if (saved) input.setValue(String(saved));
+      modal.addComponents(row(input));
+    }
+    await i.showModal(modal); return true;
+  }
+  if (action === 'save' && i.isModalSubmit() && group) {
+    const values = group.map(type => ({ key: type.key, raw: i.fields.getTextInputValue(type.key).trim() }));
+    if (values.some(v => v.raw && (!/^\d+$/.test(v.raw) || Number(v.raw) > 10000000))) {
+      await reply(i, 'Enter whole numbers from 0 to 10,000,000.'); return true;
+    }
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      for (const value of values) {
+        db.prepare('DELETE FROM stock_drafts WHERE round_id = ? AND user_id = ? AND key = ?').run(round, i.user.id, value.key);
+        if (Number(value.raw) > 0) db.prepare('INSERT INTO stock_drafts VALUES (?, ?, ?, ?)').run(round, i.user.id, value.key, Number(value.raw));
+      }
+      db.exec('COMMIT');
+    } catch (error) { db.exec('ROLLBACK'); throw error; }
+    await i.reply({ content: 'Stock section saved. Fill the other sections, then press Submit stock.',
+      components: entryControls(guildId, round, list), flags: i.guildId ? MessageFlags.Ephemeral : undefined, allowedMentions: noPings });
+    return true;
+  }
+  if (action === 'submit' && i.isButton()) {
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      db.prepare('INSERT OR IGNORE INTO stock_submissions VALUES (?, ?, ?)').run(round, i.user.id, Date.now());
+      const quantities = new Map(db.prepare('SELECT key, quantity FROM stock_drafts WHERE round_id = ? AND user_id = ?')
+        .all(round, i.user.id).map(v => [v.key, v.quantity]));
+      for (const entry of list) saveMemberStock(db, guildId, i.user.id, entry.key, quantities.get(entry.key) ?? 0);
+      db.exec('COMMIT');
+    } catch (error) { db.exec('ROLLBACK'); throw error; }
+    if (i.message?.flags?.has(MessageFlags.IsComponentsV2)) await i.update(stockCheckPanel(db, guildId, round, i.user.id, true));
+    else await reply(i, 'Your stock was submitted. Blank types count as zero.');
+    void refreshStockBoards(i.client, db, guildId, icon);
+    if (onChange) void onChange();
+    return true;
+  }
+  await reply(i, 'This stock control is unavailable.'); return true;
+}

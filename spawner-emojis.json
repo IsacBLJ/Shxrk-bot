@@ -1,0 +1,42 @@
+{
+  "panel": {
+    "name": "market_spawner_panel",
+    "id": "1584280942195769487"
+  },
+  "skeleton": {
+    "name": "market_spawner_skeleton",
+    "id": "1584280944901361755"
+  },
+  "iron-golem": {
+    "name": "market_spawner_iron_golem",
+    "id": "1584280947308626063"
+  },
+  "creeper": {
+    "name": "market_spawner_creeper",
+    "id": "1584280949934264330"
+  },
+  "zombified-piglin": {
+    "name": "market_spawner_zombified_piglin",
+    "id": "1584280952522149918"
+  },
+  "blaze": {
+    "name": "market_spawner_blaze",
+    "id": "1584280955030474842"
+  },
+  "cow": {
+    "name": "market_spawner_cow",
+    "id": "1584280957484138607"
+  },
+  "pig": {
+    "name": "market_spawner_pig",
+    "id": "1584280960189341797"
+  },
+  "zombie": {
+    "name": "market_spawner_zombie",
+    "id": "1584280962747994112"
+  },
+  "spider": {
+    "name": "market_spawner_spider",
+    "id": "1584280965495267339"
+  }
+}
