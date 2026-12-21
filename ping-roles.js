@@ -1,4 +1,4 @@
-import { ActionRowBuilder, ButtonBuilder, ButtonStyle, ContainerBuilder, EmbedBuilder, MessageFlags, ModalBuilder, PermissionFlagsBits, RoleSelectMenuBuilder, SectionBuilder, SlashCommandBuilder, StringSelectMenuBuilder, TextDisplayBuilder, TextInputBuilder, TextInputStyle } from 'discord.js';
+import { ActionRowBuilder, ButtonBuilder, ButtonStyle, ChannelType, ContainerBuilder, EmbedBuilder, MessageFlags, ModalBuilder, PermissionFlagsBits, RoleSelectMenuBuilder, SectionBuilder, SlashCommandBuilder, StringSelectMenuBuilder, TextDisplayBuilder, TextInputBuilder, TextInputStyle } from 'discord.js';
 import { DatabaseSync } from 'node:sqlite';
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
@@ -23,6 +23,90 @@ const pingRoleEntries = [
 ];
 
 let database;
+const pingStorageTopic = 'control-bot:ping-role-settings:v1';
+const pingStorageChannels = new Map();
+const pingStorageWrites = new Map();
+
+function pingRoleSnapshot(guildId) {
+  return {
+    version: 1, guildId,
+    places: getPingRolePlaces(guildId),
+    manager: getPingRoleManager(guildId),
+    panel: getLatestPingRolePanel(guildId),
+  };
+}
+
+export function restorePingRoleSnapshot(guildId, snapshot) {
+  if (snapshot?.version !== 1 || snapshot.guildId !== guildId || !Array.isArray(snapshot.places)) return;
+  const db = pingRoleDatabase();
+  // Keep any local configuration already present.
+  if (getPingRolePlaces(guildId).some(p => p.role_id || p.emoji) || getPingRoleManager(guildId) ||
+      getLatestPingRolePanel(guildId)) return;
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const place = db.prepare('INSERT OR REPLACE INTO ping_role_places (guild_id, slot, role_id, emoji) VALUES (?, ?, ?, ?)');
+    for (const p of snapshot.places.slice(0, maxConfiguredPlaces)) {
+      if (Number.isInteger(p.slot) && p.slot >= 1 && p.slot <= maxConfiguredPlaces)
+        place.run(guildId, p.slot, p.role_id ?? null, p.emoji ?? null);
+    }
+    if (snapshot.manager) db.prepare('INSERT OR REPLACE INTO ping_role_manager_roles VALUES (?, ?)').run(guildId, snapshot.manager);
+    if (snapshot.panel) db.prepare('INSERT OR REPLACE INTO ping_role_latest_panels VALUES (?, ?, ?)')
+      .run(guildId, snapshot.panel.channel_id, snapshot.panel.message_id);
+    db.exec('COMMIT');
+  } catch (error) { db.exec('ROLLBACK'); throw error; }
+}
+
+async function openPingRoleStorage(guild, allowCreate = false) {
+  if (!pingStorageChannels.has(guild.id)) {
+    const opening = (async () => {
+      const channels = await guild.channels.fetch();
+      let channel = channels.find(c => c?.type === ChannelType.GuildText && c.topic === pingStorageTopic);
+      if (!channel) {
+        if (!allowCreate) throw new Error('Ping role storage has not been created.');
+        channel = await guild.channels.create({
+          name: 'bot-ping-role-settings', type: ChannelType.GuildText, topic: pingStorageTopic,
+          permissionOverwrites: [
+            { id: guild.id, deny: [PermissionFlagsBits.ViewChannel] },
+            { id: guild.client.user.id, allow: [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages,
+              PermissionFlagsBits.ReadMessageHistory] },
+            { id: guild.ownerId, allow: [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.ReadMessageHistory] },
+          ],
+        });
+      }
+      const messages = await channel.messages.fetch({ limit: 100 });
+      const backup = messages.find(m => m.author.id === guild.client.user.id && m.content.startsWith('ping-role-settings:v1\n'));
+      if (backup) {
+        const snapshot = JSON.parse(backup.content.slice('ping-role-settings:v1\n'.length));
+        restorePingRoleSnapshot(guild.id, snapshot);
+      }
+      return { channel, message: backup ?? null };
+    })();
+    pingStorageChannels.set(guild.id, opening);
+    opening.catch(() => pingStorageChannels.delete(guild.id));
+  }
+  return pingStorageChannels.get(guild.id);
+}
+
+async function persistPingRoleSettings(guild) {
+  const previous = pingStorageWrites.get(guild.id) ?? Promise.resolve();
+  const write = previous.catch(() => {}).then(async () => {
+    const storage = await openPingRoleStorage(guild);
+    const content = 'ping-role-settings:v1\n' + JSON.stringify(pingRoleSnapshot(guild.id));
+    if (storage.message) storage.message = await storage.message.edit({ content, allowedMentions: { parse: [] } });
+    else storage.message = await storage.channel.send({ content, allowedMentions: { parse: [] } });
+  });
+  pingStorageWrites.set(guild.id, write);
+  try { await write; } finally { if (pingStorageWrites.get(guild.id) === write) pingStorageWrites.delete(guild.id); }
+}
+
+async function savePingRoleBackup(interaction) {
+  try { await persistPingRoleSettings(interaction.guild); return true; }
+  catch (error) {
+    console.error('Could not persist ping role settings to Discord.', error.code ?? error.message);
+    await interaction.followUp({ content: 'Settings could not be backed up. Give the bot Manage Channels and access to bot-ping-role-settings, then try again.', flags: MessageFlags.Ephemeral });
+    return false;
+  }
+}
 function pingRoleDatabase() {
   if (!database) {
     database = new DatabaseSync(fileURLToPath(new URL('./ping-roles.sqlite', import.meta.url)));
@@ -414,11 +498,24 @@ function pingRoleEmojiPreviewContainer(ownerId, slot, token, emoji) {
 }
 
 async function openPingRoleSetup(interaction) {
-  if (!interaction.guild || !canManagePingRoleSettings(interaction.member, interaction.guildId)) {
+  if (!interaction.guild) {
     await interaction.reply({ content: 'You need Manage Roles or the configured ping panel manager role to configure ping roles.', flags: MessageFlags.Ephemeral });
     return;
   }
   await interaction.deferReply({ flags: MessageFlags.Ephemeral | MessageFlags.IsComponentsV2 });
+  try {
+    await openPingRoleStorage(interaction.guild, canManagePingRoleSettings(interaction.member, interaction.guildId));
+  } catch (error) {
+    console.error('Could not open ping role storage.', error.code ?? error.message);
+    await interaction.editReply({ components: [new ContainerBuilder().addTextDisplayComponents(
+      new TextDisplayBuilder().setContent('Could not open persistent ping-role storage. Give the bot Manage Channels and access to bot-ping-role-settings, then try again.'))] });
+    return;
+  }
+  if (!canManagePingRoleSettings(interaction.member, interaction.guildId)) {
+    await interaction.editReply({ components: [new ContainerBuilder().addTextDisplayComponents(
+      new TextDisplayBuilder().setContent('You need Manage Roles or the configured ping panel manager role to configure ping roles.'))] });
+    return;
+  }
   const places = getPingRolePlaces(interaction.guildId);
   const existingPanel = interaction.channel ? await findPanel(interaction.channel) : null;
   if (existingPanel && readPanel(existingPanel)) {
@@ -440,11 +537,20 @@ async function openPingRoleSetup(interaction) {
   } else {
     initializePingRolePlaces(interaction.guildId);
   }
+  try { await persistPingRoleSettings(interaction.guild); }
+  catch (error) { console.error('Could not back up ping role settings.', error.code ?? error.message); }
   await interaction.editReply({
     components: [pingRoleSetupContainer(interaction.guild, interaction.user.id)],
     flags: MessageFlags.IsComponentsV2,
     allowedMentions: { parse: [] },
   });
+}
+
+async function updatePingRoleSetup(interaction, ownerId, page = 1) {
+  await interaction.deferUpdate();
+  await savePingRoleBackup(interaction);
+  await interaction.editReply({ components: [pingRoleSetupContainer(interaction.guild, ownerId, page)],
+    allowedMentions: { parse: [] } });
 }
 
 export async function handlePingRoleSetupInteraction(interaction) {
@@ -491,7 +597,7 @@ export async function handlePingRoleSetupInteraction(interaction) {
   }
   if (action === 'manager-clear' && interaction.isButton()) {
     pingRoleDatabase().prepare('DELETE FROM ping_role_manager_roles WHERE guild_id = ?').run(interaction.guildId);
-    await interaction.update({ components: [pingRoleSetupContainer(interaction.guild, ownerId)], allowedMentions: { parse: [] } });
+    await updatePingRoleSetup(interaction, ownerId);
     return true;
   }
   if (action === 'manager-select' && interaction.isRoleSelectMenu()) {
@@ -503,7 +609,7 @@ export async function handlePingRoleSetupInteraction(interaction) {
     }
     pingRoleDatabase().prepare(`INSERT INTO ping_role_manager_roles (guild_id, role_id) VALUES (?, ?)
       ON CONFLICT(guild_id) DO UPDATE SET role_id = excluded.role_id`).run(interaction.guildId, role.id);
-    await interaction.update({ components: [pingRoleSetupContainer(interaction.guild, ownerId)], allowedMentions: { parse: [] } });
+    await updatePingRoleSetup(interaction, ownerId);
     return true;
   }
   if (action === 'role-open' && interaction.isButton()) {
@@ -587,10 +693,7 @@ export async function handlePingRoleSetupInteraction(interaction) {
       return true;
     }
     pendingEmojiSelections.delete(extra);
-    await interaction.update({
-      components: [pingRoleSetupContainer(interaction.guild, ownerId, Math.ceil(slot / configuredPlacesPerPage))],
-      allowedMentions: { parse: [] },
-    });
+    await updatePingRoleSetup(interaction, ownerId, Math.ceil(slot / configuredPlacesPerPage));
     await logActivityEvent(interaction.client, interaction.guildId, {
       title: 'Ping role place updated',
       actor: formatActivityIdentity(interaction.user),
@@ -648,10 +751,7 @@ export async function handlePingRoleSetupInteraction(interaction) {
       await interaction.reply({ content: message, flags: MessageFlags.Ephemeral });
       return true;
     }
-    await interaction.update({
-      components: [pingRoleSetupContainer(interaction.guild, ownerId, Math.ceil(slot / configuredPlacesPerPage))],
-      allowedMentions: { parse: [] },
-    });
+    await updatePingRoleSetup(interaction, ownerId, Math.ceil(slot / configuredPlacesPerPage));
     await logActivityEvent(interaction.client, interaction.guildId, {
       title: 'Ping role place updated',
       actor: formatActivityIdentity(interaction.user),
@@ -891,6 +991,8 @@ export async function postPingRoles(interaction) {
   await interaction.reply({ content: 'Posting the ping roles panel…', flags: MessageFlags.Ephemeral });
 
   try {
+    if (interaction.guild) await openPingRoleStorage(interaction.guild,
+      canManagePingRoleSettings(interaction.member, interaction.guildId));
     if (!interaction.guild || !interaction.channel?.isSendable() ||
         !canManagePingRoleSettings(interaction.member, interaction.guildId)) {
       await interaction.editReply('Run this in a server channel where you can manage roles.');
@@ -935,6 +1037,8 @@ export async function postPingRoles(interaction) {
     }
 
     registerLatestPingRolePanel(interaction.guildId, interaction.channelId, panel.id);
+    await persistPingRoleSettings(interaction.guild).catch(error =>
+      console.error('Could not back up the latest ping role panel.', error.code ?? error.message));
     await interaction.editReply('Ping roles panel posted.');
     await logActivityEvent(interaction.client, interaction.guildId, {
       title: 'Ping roles panel posted',
