@@ -414,7 +414,7 @@ export async function handleSpawnerTaxInteraction(i, db, canPost) {
     try {
       const extension = /\.(png|jpe?g|webp|gif)$/i.exec(file.name ?? '')?.[1]?.toLowerCase() ?? 'png';
       const name = 'tax-proof.' + extension;
-      const recipients = [...new Set([i.guild.ownerId, '1475603515509440537', i.user.id])];
+      const recipients = [...new Set([i.guild.ownerId, '1475603515509440537', '1269148924518731858', i.user.id])];
       const message = await channel.send({
         content: recipients.map(userId => '<@' + userId + '>').join(' '),
         embeds: [{ color: 0xd4af37, title: 'Tax Payment Proof',
@@ -435,7 +435,9 @@ export async function handleSpawnerTaxInteraction(i, db, canPost) {
     return true;
   }
   if (['accept', 'deny'].includes(action) && i.isButton()) {
-    if (i.user.id !== i.guild.ownerId) { await privateReply(i, 'Only the server owner can review tax proofs.'); return true; }
+    if (![i.guild.ownerId, '1475603515509440537', '1269148924518731858'].includes(i.user.id)) {
+      await privateReply(i, 'Only authorized tax reviewers can review tax proofs.'); return true;
+    }
     const proof = db.prepare("SELECT * FROM spawner_tax_proofs WHERE id = ? AND guild_id = ? AND message_id = ? AND status = 'pending'")
       .get(Number(rawId), i.guildId, i.message.id);
     if (!proof) { await privateReply(i, 'This proof has already been reviewed.'); return true; }
