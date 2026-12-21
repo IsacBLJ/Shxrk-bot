@@ -169,8 +169,27 @@ const row = (...components) => new ActionRowBuilder().addComponents(...component
 const itemToken = id => createHash('sha256').update(id).digest('hex').slice(0, 16);
 const button = (id, label, style = ButtonStyle.Secondary, disabled = false) =>
   new ButtonBuilder().setCustomId(id).setLabel(label).setStyle(style).setDisabled(disabled);
-function panel(guildId, owner, category = 'Slurs', view = 'words', page = 0, selected = '', notice = '') {
+function panel(guildId, owner, category = 'Slurs', view = 'overview', page = 0, selected = '', notice = '') {
   const settings = load(guildId), entry = settings.categories[category] ?? settings.categories.Slurs;
+  if (view === 'overview') {
+    const prefix = 'am:' + owner + ':' + category + ':overview:0';
+    const names = Object.keys(categories);
+    const embed = new EmbedBuilder().setColor(0xd4af37).setTitle('AutoMod Settings')
+      .setDescription('Toggle each category below. Select a category to see its full word list or edit it.\n\n' +
+        names.map(name => {
+          const c = settings.categories[name];
+          const preview = c.words.slice(0, 6).map(w => w.replace(/[\x60*~_]/g, '\\$&')).join(', ');
+          const preset = ['Slurs', 'Profanity'].includes(name) ? ' · Discord preset' : '';
+          return `**${name}** · ${c.enabled ? '🟢 On' : '🔴 Off'}${preset}\n${preview || '*No custom words*'}${c.words.length > 6 ? ` … (+${c.words.length - 6} more)` : ''}`;
+        }).join('\n\n') + (notice ? '\n\n' + notice : ''));
+    const toggles = names.map(name => button('am:' + owner + ':' + name + ':overview:0:toggle',
+      name + ' · ' + (settings.categories[name].enabled ? 'On' : 'Off'),
+      settings.categories[name].enabled ? ButtonStyle.Success : ButtonStyle.Secondary));
+    const select = new StringSelectMenuBuilder().setCustomId(prefix + ':category').setPlaceholder('Manage category words')
+      .addOptions(names.map(name => ({ label: name, value: name })));
+    return { embeds: [embed], components: [row(...toggles.slice(0, 4)), row(...toggles.slice(4)), row(select),
+      row(button(prefix + ':view', 'Manage images'))], allowedMentions: { parse: [] }, attachments: [] };
+  }
   const items = view === 'images' ? settings.images : entry.words.map(word => ({ id: word, name: word }));
   const pages = Math.max(1, Math.ceil(items.length / 10));
   page = Math.max(0, Math.min(page, pages - 1));
@@ -197,7 +216,8 @@ function panel(guildId, owner, category = 'Slurs', view = 'words', page = 0, sel
     })))));
   controls.push(row(button(prefix + ':trash:' + (selected || 'none'), '🗑 Remove', ButtonStyle.Danger, !selected),
     button(prefix + ':prev', 'Previous', ButtonStyle.Secondary, page === 0),
-    button(prefix + ':next', 'Next', ButtonStyle.Secondary, page >= pages - 1)));
+    button(prefix + ':next', 'Next', ButtonStyle.Secondary, page >= pages - 1),
+    button(prefix + ':home', 'Categories')));
   const payload = { embeds: [embed], components: controls, allowedMentions: { parse: [] }, attachments: [] };
   const preview = view === 'images' ? (visible.find(item => itemToken(item.id) === selected) ?? visible[0]) : null;
   if (preview?.preview) {
@@ -233,7 +253,7 @@ export async function handleServerAutomodInteraction(i) {
   }
   const [, owner, category, view, pageText, action] = i.customId.split(':');
   const page = Number(pageText);
-  if (owner !== i.user.id || !Object.hasOwn(categories, category) || !['words', 'images'].includes(view) || !Number.isInteger(page)) {
+  if (owner !== i.user.id || !Object.hasOwn(categories, category) || !['overview', 'words', 'images'].includes(view) || !Number.isInteger(page)) {
     await i.reply({ content: 'Open your own AutoMod panel.', flags: MessageFlags.Ephemeral }); return true;
   }
   if (i.isButton() && ['words', 'image'].includes(action)) {
@@ -261,15 +281,18 @@ export async function handleServerAutomodInteraction(i) {
   }
   if (i.isStringSelectMenu() && action === 'category') {
     const next = i.values[0];
-    if (Object.hasOwn(categories, next)) await i.update(panel(i.guildId, owner, next));
+    if (Object.hasOwn(categories, next)) await i.update(panel(i.guildId, owner, next, 'words'));
     else await i.deferUpdate();
     return true;
   }
   if (i.isStringSelectMenu() && action === 'select') {
     await i.update(panel(i.guildId, owner, category, view, page, i.values[0])); return true;
   }
+  if (i.isButton() && action === 'home') {
+    await i.update(panel(i.guildId, owner)); return true;
+  }
   if (i.isButton() && ['view', 'prev', 'next'].includes(action)) {
-    await i.update(panel(i.guildId, owner, category, action === 'view' ? (view === 'words' ? 'images' : 'words') : view,
+    await i.update(panel(i.guildId, owner, category, action === 'view' ? (view === 'images' ? 'words' : 'images') : view,
       action === 'view' ? 0 : page + (action === 'next' ? 1 : -1))); return true;
   }
   if (i.isButton() && action === 'toggle') {
