@@ -119,6 +119,13 @@ db.exec(`
     message_id TEXT, claimed_by TEXT, status TEXT NOT NULL DEFAULT 'waiting',
     UNIQUE(guild_id, kind, source_id)
   );
+  CREATE TABLE IF NOT EXISTS spawner_ticket_price_offers (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, guild_id TEXT NOT NULL, post_id INTEGER NOT NULL,
+    price_each INTEGER NOT NULL, status TEXT NOT NULL, message_id TEXT, close_at INTEGER,
+    created_at INTEGER NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS spawner_ticket_price_offers_pending
+    ON spawner_ticket_price_offers(guild_id, post_id, status);
   CREATE TABLE IF NOT EXISTS spawner_ticket_categories (
     guild_id TEXT NOT NULL, kind TEXT NOT NULL, side TEXT NOT NULL, category_id TEXT NOT NULL,
     PRIMARY KEY (guild_id, kind, side)
@@ -552,12 +559,114 @@ function setSpawnerPrice(guild, type, side, input) {
   return amount;
 }
 
+export function spawnerOfferTotals(price, quantity, side) {
+  const total = price * quantity;
+  const tax = side === 'sell' ? Math.round(total * 0.02) : 0;
+  return { total, tax, afterTax: total - tax };
+}
+
+function priceOfferPanel(post, offer, state = 'pending') {
+  const type = getType(post.guild_id, post.key);
+  const { total, tax, afterTax } = spawnerOfferTotals(offer.price_each, post.quantity, post.side);
+  const name = type?.name.replace(/ Spawner$/, '') ?? post.key;
+  const details = `**${name}** · ${abbreviatedPrice(offer.price_each)} per\n**Quantity** · ${post.quantity.toLocaleString('en-US')}\n**New total** · ${abbreviatedPrice(total)}` +
+    (post.side === 'sell' ? `\n**Tax (2%)** · ${abbreviatedPrice(tax)}\n**Total after tax** · ${abbreviatedPrice(afterTax)}` : '');
+  const heading = state === 'accepted' ? '## ✅ New price accepted' : state === 'cancelled'
+    ? '## ❌ New price declined' : '## Spawner price updated';
+  const intro = state === 'accepted' ? `<@${post.user_id}> agreed to the new price.` : state === 'cancelled'
+    ? `<@${post.user_id}> declined the new price. This ticket closes <t:${Math.floor(offer.close_at / 1000)}:R>.`
+    : `Hello <@${post.user_id}>, we have updated the price for this trade. Please accept the new price or cancel the ticket.`;
+  const panel = new ContainerBuilder().setAccentColor(state === 'cancelled' ? 0xed4245 : state === 'accepted' ? 0x20bd80 : 0xd4af37)
+    .addTextDisplayComponents(new TextDisplayBuilder().setContent(heading + '\n' + intro))
+    .addSeparatorComponents(new SeparatorBuilder().setDivider(true).setSpacing(1))
+    .addTextDisplayComponents(new TextDisplayBuilder().setContent(details));
+  if (state === 'pending') panel.addActionRowComponents(row(
+    button('market:priceaccept:' + offer.id, 'Accept', ButtonStyle.Success),
+    button('market:pricecancel:' + offer.id, 'Cancel', ButtonStyle.Danger)));
+  return { flags: MessageFlags.IsComponentsV2, components: [panel], allowedMentions: noPings };
+}
+
+async function offerChangedPrices(client, guild, key, changes) {
+  const sides = new Map(changes.map(change => [change.side.toLowerCase(), change.value]));
+  const posts = db.prepare("SELECT * FROM market_order_posts WHERE guild_id = ? AND key = ? AND status = 'claimed' AND ticket_id IS NOT NULL")
+    .all(guild, key);
+  for (const post of posts) {
+    const price = sides.get(post.kind === 'trusted' ? 'reference' : post.side);
+    if (!Number.isFinite(price)) continue;
+    const existing = db.prepare("SELECT * FROM spawner_ticket_price_offers WHERE post_id = ? AND status IN ('pending', 'closing') ORDER BY id DESC LIMIT 1").get(post.id);
+    if (existing?.status === 'closing' || existing?.price_each === price) continue;
+    if (price === post.price_each && !existing) continue;
+    const offer = transaction(() => {
+      db.prepare("UPDATE spawner_ticket_price_offers SET status = 'superseded' WHERE post_id = ? AND status = 'pending'").run(post.id);
+      if (price === post.price_each) return null;
+      const result = db.prepare("INSERT INTO spawner_ticket_price_offers (guild_id, post_id, price_each, status, created_at) VALUES (?, ?, ?, 'pending', ?)")
+        .run(guild, post.id, price, Date.now());
+      return db.prepare('SELECT * FROM spawner_ticket_price_offers WHERE id = ?').get(Number(result.lastInsertRowid));
+    });
+    try {
+      const channel = await client.channels.fetch(post.ticket_id);
+      if (channel?.guildId !== guild || !channel.isSendable()) throw new Error('Ticket unavailable');
+      if (existing?.message_id) {
+        const old = await channel.messages.fetch(existing.message_id).catch(() => null);
+        if (old) await old.edit({ components: [new ContainerBuilder().setAccentColor(0x747f8d)
+          .addTextDisplayComponents(new TextDisplayBuilder().setContent('This price update has been replaced.'))], allowedMentions: noPings });
+      }
+      if (!offer) continue;
+      const message = await channel.send(priceOfferPanel(post, offer));
+      db.prepare('UPDATE spawner_ticket_price_offers SET message_id = ? WHERE id = ?').run(message.id, offer.id);
+    } catch (error) {
+      console.error('Could not send spawner price offer.', post.ticket_id, error.code ?? error.message);
+    }
+  }
+}
+
+const closingPriceTickets = new Set();
+async function closeDeclinedPriceOffers(client, guild) {
+  const offers = db.prepare("SELECT o.*, p.ticket_id, p.kind, p.source_id FROM spawner_ticket_price_offers o JOIN market_order_posts p ON p.id = o.post_id WHERE o.guild_id = ? AND o.status = 'closing' AND o.close_at <= ?")
+    .all(guild, Date.now());
+  for (const offer of offers) {
+    if (closingPriceTickets.has(offer.id)) continue;
+    closingPriceTickets.add(offer.id);
+    try {
+      const channel = await client.channels.fetch(offer.ticket_id).catch(error => {
+        if (error.code === 10003) return null;
+        throw error;
+      });
+      if (channel && channel.guildId !== guild) continue;
+      if (channel) {
+        const { closeUnansweredSpawnerTicket } = await import('./tickets.js');
+        if (!await closeUnansweredSpawnerTicket(channel, 'Customer declined the updated spawner price')) continue;
+      }
+      transaction(() => {
+        db.prepare("UPDATE market_order_posts SET status = 'cancelled', idle_due = NULL WHERE id = ? AND status = 'claimed'").run(offer.post_id);
+        if (offer.kind === 'team') {
+          const order = db.prepare("SELECT * FROM quick_fulfillment WHERE id = ? AND status = 'pending'").get(offer.source_id);
+          if (order?.side === 'buy' && order.stock_reserved) {
+            db.prepare('UPDATE spawners SET stock = stock + ? WHERE guild_id = ? AND key = ?')
+              .run(order.quantity, order.guild_id, order.key);
+          }
+          db.prepare("UPDATE quick_fulfillment SET status = 'cancelled' WHERE id = ? AND status = 'pending'").run(offer.source_id);
+        }
+        else {
+          db.prepare("UPDATE market_orders SET status = 'cancelled' WHERE id = ? AND status = 'open'").run(offer.source_id);
+          db.prepare("UPDATE market_offers SET status = 'unavailable' WHERE status = 'pending' AND (buy_id = ? OR sell_id = ?)").run(offer.source_id, offer.source_id);
+        }
+        db.prepare("UPDATE spawner_ticket_price_offers SET status = 'closed' WHERE id = ?").run(offer.id);
+      });
+      await removeOrderCard(client, guild, offer.kind, offer.source_id);
+    } catch (error) { console.error('Could not close declined price ticket.', error.code ?? error.message); }
+    finally { closingPriceTickets.delete(offer.id); }
+  }
+}
+
 async function logPriceChanges(client, guild, type, actorId, changes) {
   const changed = changes.filter(change => change.old !== change.value && Number.isFinite(change.old));
   if (!changed.length) return;
   const at = Date.now();
   const insert = db.prepare('INSERT INTO spawner_price_audit (guild_id, key, side, old_price, new_price, actor_id, changed_at) VALUES (?, ?, ?, ?, ?, ?, ?)');
   for (const change of changed) insert.run(guild, type.key, change.side, change.old, change.value, actorId, at);
+  void offerChangedPrices(client, guild, type.key, changed)
+    .catch(error => console.error('Could not notify spawner tickets.', error.code ?? error.message));
   const settings = db.prepare('SELECT price_log_channel, log_channel FROM market_settings WHERE guild_id = ?').get(guild);
   const channelId = settings?.price_log_channel ?? settings?.log_channel;
   if (!channelId) return;
@@ -1702,6 +1811,9 @@ async function handleTradeControl(i, action, rawId, field, value, checklistOwner
   if (notifyingClaims.has(-id)) return reject('This trade is already being closed.');
   let completed = action === 'trade-force-complete';
   if (action === 'trade-complete') {
+    if (db.prepare("SELECT 1 FROM spawner_ticket_price_offers WHERE post_id = ? AND status IN ('pending', 'closing')").get(id)) {
+      return reject('The customer must accept the updated price before this trade can be completed.');
+    }
     const column = customer ? 'customer_confirmed' : 'staff_confirmed';
     db.prepare('UPDATE market_order_posts SET ' + column + ' = 1 WHERE id = ?').run(id);
     if (!customer && trader) {
@@ -2010,6 +2122,36 @@ export async function handleSpawnerInteraction(i) {
   }
   if ((!i.isButton() && !i.isModalSubmit() && !i.isStringSelectMenu()) || !i.customId.startsWith('market:')) return false;
   const [, action, a, b, c, d] = i.customId.split(':');
+  if (['priceaccept', 'pricecancel'].includes(action) && i.isButton()) {
+    const offerId = Number(a);
+    const offer = Number.isSafeInteger(offerId) && db.prepare(
+      "SELECT * FROM spawner_ticket_price_offers WHERE id = ? AND guild_id = ? AND status = 'pending'"
+    ).get(offerId, i.guildId);
+    const post = offer && db.prepare(
+      "SELECT * FROM market_order_posts WHERE id = ? AND guild_id = ? AND ticket_id = ? AND status = 'claimed'"
+    ).get(offer.post_id, i.guildId, i.channelId);
+    if (!post || post.user_id !== i.user.id) {
+      await privateReply(i, { content: 'This price offer is no longer available to you.' }); return true;
+    }
+    const accepted = action === 'priceaccept';
+    const closeAt = accepted ? null : Date.now() + 60000;
+    const updated = transaction(() => {
+      const result = db.prepare("UPDATE spawner_ticket_price_offers SET status = ?, close_at = ? WHERE id = ? AND status = 'pending'")
+        .run(accepted ? 'accepted' : 'closing', closeAt, offerId);
+      if (!result.changes) return false;
+      if (accepted) db.prepare("UPDATE market_order_posts SET price_each = ? WHERE id = ? AND status = 'claimed'").run(offer.price_each, post.id);
+      return true;
+    });
+    if (!updated) { await privateReply(i, { content: 'This price offer has already been handled.' }); return true; }
+    await i.update(priceOfferPanel(post, { ...offer, close_at: closeAt }, accepted ? 'accepted' : 'cancelled'));
+    if (!accepted) {
+      const timer = setTimeout(() => {
+        void closeDeclinedPriceOffers(i.client, i.guildId).catch(error => console.error('Price ticket close failed.', error));
+      }, 61000);
+      timer.unref?.();
+    }
+    return true;
+  }
   if (['stockview', 'stockpage', 'stockedit', 'stockprice-save', 'stocktrade'].includes(action)) {
     const key = action === 'stockedit' || action === 'stockprice-save' ? b : a;
     const type = i.guildId && getType(i.guildId, key);
@@ -2759,6 +2901,7 @@ export function restoreSpawnerMarket(client, guild) {
   let lastChartBucket = 0;
   const tick = async () => {
     retryTradeRatings(client, guild);
+    await closeDeclinedPriceOffers(client, guild);
     void tickStockChecks(client, db, guild, spawnerIcon, () => refreshMarketPanels(client, guild))
       .catch(error => console.error('Stock check failed.', error.code ?? error.message));
     if (!teamTicketsMigrated) teamTicketsMigrated = await migrateSpawnerTeamTickets(client, guild);
