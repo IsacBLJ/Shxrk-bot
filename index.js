@@ -1,3 +1,4 @@
+import { restoreConfiguration, saveConfiguration, startConfigurationBackups } from './configuration-backup.js';
 import { ActionRowBuilder, ApplicationFlagsBitField, ButtonBuilder, ButtonStyle, ChannelSelectMenuBuilder, ChannelType, Client, ContainerBuilder, EmbedBuilder, Events, GatewayIntentBits, MessageFlags, Partials, PermissionFlagsBits, REST, RoleSelectMenuBuilder, Routes, SectionBuilder, SlashCommandBuilder, StringSelectMenuBuilder, TextDisplayBuilder, ThumbnailBuilder } from 'discord.js';
 import { applications, configureApply, handleApplication, handleApplicationAnswer, handleApplicationConfigInteraction, handleApplicationVisibilityCommand, hideApplication, postApplicationPanel, refreshApplicationPanels, recoverApplicationReviewQueue, restoreApplicationClosures, unhideApplication } from './applications.js';
 import { applicationReviewCommand, handleApplicationReviewUI, refreshReviewDashboard } from './application-review-ui.js';
@@ -709,6 +710,14 @@ client.once(Events.ClientReady, async (readyClient) => {
       console.log(`Refreshed ${refreshedGiveaways} giveaway panel${refreshedGiveaways === 1 ? '' : 's'}.`);
     }).catch((error) => console.error('Could not refresh giveaway panels.', error.code ?? error.message ?? ''));
     const server = await readyClient.guilds.fetch(serverId);
+    try {
+      await restoreConfiguration(server);
+      await saveConfiguration(server);
+      console.log('Configuration backup is ready.');
+    } catch (error) {
+      console.error('Configuration backup unavailable. Check Manage Channels and backup channel permissions.', error.code ?? error.message);
+    }
+    startConfigurationBackups(server);
     await restoreServerAutomod(server).catch(error =>
       console.error('Could not restore server AutoMod rules.', error.code ?? error.message));
     const managedCommands = [
@@ -1270,6 +1279,9 @@ client.on(Events.InteractionCreate, async (interaction) => {
         .catch((replyError) => console.error('Could not send the component interaction error reply.', replyError.code ?? replyError.message ?? ''));
     }
   } finally {
+    if (interaction.guildId === serverId && interaction.guild && (interaction.isChatInputCommand() || interaction.customId)) {
+      await saveConfiguration(interaction.guild).catch(error => console.error('Configuration backup failed.', error.code ?? error.message));
+    }
     const elapsed = performance.now() - startedAt;
     if (interaction.isChatInputCommand() && elapsed > 1500) {
       console.warn(`Slash command /${interaction.commandName} handler took ${Math.round(elapsed)} ms (gateway ping: ${Math.round(client.ws.ping)} ms).`);
@@ -1835,3 +1847,4 @@ try {
   client.destroy();
   process.exitCode = 1;
 }
+
