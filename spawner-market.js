@@ -10,7 +10,7 @@ import { stockCommands, initStockboard, handleStockInteraction, tickStockChecks,
   sendTicketStockBoard, refreshTicketStockBoards, refreshStockBoards, removeLegacyTicketStockButtons } from './stockboard.js';
 import { getTicketLogChannels, tryClearTicketClaim } from './ticket-points.js';
 import { taxBoardCommand, forceTaxCommand, taxHistoryCommand, traderProfileCommand, taxRemindCommand,
-  initSpawnerTax, handleSpawnerTaxInteraction, recordSpawnerTax, refreshTaxBoards } from './spawner-tax.js';
+  initSpawnerTax, handleSpawnerTaxInteraction, recordSpawnerTax, recoverSpawnerTax, refreshTaxBoards } from './spawner-tax.js';
 import { ActionRowBuilder, AttachmentBuilder, ButtonBuilder, ButtonStyle, ChannelSelectMenuBuilder, ChannelType, ContainerBuilder, EmbedBuilder,
   MediaGalleryBuilder, MediaGalleryItemBuilder,
   RoleSelectMenuBuilder, SectionBuilder, SeparatorBuilder, TextDisplayBuilder, ThumbnailBuilder,
@@ -1949,7 +1949,7 @@ async function handleTradeControl(i, action, rawId, field, value, checklistOwner
     transaction(() => {
       db.prepare('UPDATE market_order_posts SET status = ?, idle_due = NULL, requeue_at = NULL WHERE id = ?')
         .run(completed ? 'fulfilled' : 'cancelled', id);
-      if (completed && action === 'trade-complete') {
+      if (completed) {
         recordSpawnerTax(db, db.prepare('SELECT * FROM market_order_posts WHERE id = ?').get(id));
       }
       if (post.kind === 'team') {
@@ -2997,6 +2997,8 @@ async function migrateSpawnerTeamTickets(client, guildId) {
 
 export function restoreSpawnerMarket(client, guild) {
   seed(guild);
+  const recoveredTax = recoverSpawnerTax(db, guild);
+  if (recoveredTax) console.log(`Recovered ${recoveredTax} completed spawner trade tax entries.`);
   void removeLegacyTicketStockButtons(client, guild).catch(error =>
     console.warn('Could not update old ticket stock controls.', error.code ?? error.message));
   void refreshStockEditorPanels(client, guild, true).catch(error => console.warn('Could not restore stock panels.', error.code ?? error.message));

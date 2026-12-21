@@ -84,6 +84,16 @@ export function recordSpawnerTax(db, post) {
   return Boolean(result.changes);
 }
 
+// Recover completed team trades that predate the tax ledger or were missed during a restart.
+export function recoverSpawnerTax(db, guild) {
+  const posts = db.prepare(`SELECT p.* FROM market_order_posts p
+    WHERE p.guild_id = ? AND p.kind = 'team' AND p.status = 'fulfilled'
+      AND COALESCE(p.trade_staff_id, p.claimed_by) IS NOT NULL
+      AND COALESCE(p.trade_staff_id, p.claimed_by) != p.user_id
+      AND NOT EXISTS (SELECT 1 FROM spawner_tax_entries e WHERE e.guild_id = p.guild_id AND e.trade_id = p.id)`).all(guild);
+  return posts.reduce((count, post) => count + Number(recordSpawnerTax(db, post)), 0);
+}
+
 function balances(db, guild) {
   return db.prepare(`WITH totals AS (
     SELECT user_id, COALESCE(amount, 0) AS amount, CASE WHEN amount IS NULL THEN 1 ELSE 0 END AS unpriced,
