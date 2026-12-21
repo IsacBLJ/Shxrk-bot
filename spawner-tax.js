@@ -199,7 +199,6 @@ export function taxBoardPanel(db, guild, requested = 0) {
       Math.max(0, entry.tickets) + ' taxed ticket' + (entry.tickets === 1 ? '' : 's') +
       (entry.unpriced ? ' · ' + entry.unpriced + ' awaiting rate review' : '')))
       .setButtonAccessory(button('spawner-tax:paid:' + entry.user_id, 'I paid', ButtonStyle.Success, entry.balance <= 0)));
-    panel.addSeparatorComponents(divider());
   }
   if (!entries.length) panel.addTextDisplayComponents(display('No outstanding tax.'));
   panel.addActionRowComponents(row(
