@@ -9,13 +9,16 @@ import { hasBotAdminRole } from './admin-role.js';
 
 const categories = {
   Slurs: [],
-  Racist: ['racial supremacy', 'white supremacy', 'ethnic cleansing'],
+  Racist: ['racial supremacy', 'white supremacy', 'ethnic cleansing', 'n-word', 'n word', 'nword'],
   Disrespect: ['idiot', 'moron', 'shut up'],
   Profanity: [],
   Spam: ['discord.gg/free-nitro'],
   Scams: ['free nitro generator', 'claim your free nitro'],
   Custom: [],
 };
+// Discord uses case-insensitive Rust regexes. The marker lets admins remove this filter.
+const nWordPattern = String.raw`\bn[\s._*-]*[i1!][\s._*-]*g[\s._*-]*g[\s._*-]*(?:[e3][\s._*-]*r|a)s?\b`;
+const automodSettingsVersion = 2;
 let database;
 function db() {
   if (!database) {
@@ -30,7 +33,18 @@ function db() {
 }
 function load(guildId) {
   const row = db().prepare('SELECT settings FROM automod_settings WHERE guild_id = ?').get(guildId);
-  return row ? JSON.parse(row.settings) : {
+  if (row) {
+    const settings = JSON.parse(row.settings);
+    if ((settings.version ?? 1) < automodSettingsVersion) {
+      const racist = settings.categories.Racist;
+      racist.words = [...new Set([...racist.words, 'n-word', 'n word', 'nword'])];
+      settings.version = automodSettingsVersion;
+      save(guildId, settings);
+    }
+    return settings;
+  }
+  return {
+    version: automodSettingsVersion,
     categories: Object.fromEntries(Object.entries(categories).map(([name, words]) => [name, { enabled: false, words: [...words] }])),
     images: [],
   };
@@ -50,13 +64,15 @@ export const automodCommand = new SlashCommandBuilder().setName('automod')
 
 async function syncRules(guild, settings) {
   const words = [...new Set(Object.values(settings.categories).filter(c => c.enabled).flatMap(c => c.words))];
+  const nWordEnabled = settings.categories.Racist.enabled && settings.categories.Racist.words.includes('n-word');
   if (words.length > 1000) throw new Error('Discord allows up to 1,000 keywords per rule.');
   const presets = [];
   if (settings.categories.Slurs.enabled) presets.push(AutoModerationRuleKeywordPresetType.Slurs);
   if (settings.categories.Profanity.enabled) presets.push(AutoModerationRuleKeywordPresetType.Profanity);
   const rules = await guild.autoModerationRules.fetch();
   for (const [kind, type, metadata, enabled] of [
-    ['words', AutoModerationRuleTriggerType.Keyword, { keywordFilter: words }, words.length > 0],
+    ['words', AutoModerationRuleTriggerType.Keyword, { keywordFilter: words,
+      ...(nWordEnabled ? { regexPatterns: [nWordPattern] } : {}) }, words.length > 0],
     ['presets', AutoModerationRuleTriggerType.KeywordPreset, { presets }, presets.length > 0],
   ]) {
     const saved = db().prepare('SELECT rule_id FROM automod_rules WHERE guild_id = ? AND kind = ?').get(guild.id, kind);
@@ -175,7 +191,7 @@ function panel(guildId, owner, category = 'Slurs', view = 'overview', page = 0, 
     const prefix = 'am:' + owner + ':' + category + ':overview:0';
     const names = Object.keys(categories);
     const embed = new EmbedBuilder().setColor(0xd4af37).setTitle('AutoMod Settings')
-      .setDescription('Toggle each category below. Select a category to see its full word list or edit it.\n\n' +
+      .setDescription('Toggle each category below. Select a category to see its full word list or edit it. The Racist category’s n-word filter also matches capitalization and common spaced variations.\n\n' +
         names.map(name => {
           const c = settings.categories[name];
           const preview = c.words.slice(0, 6).map(w => w.replace(/[\x60*~_]/g, '\\$&')).join(', ');
@@ -201,6 +217,8 @@ function panel(guildId, owner, category = 'Slurs', view = 'overview', page = 0, 
       `\n\n**${view === 'images' ? 'Saved images' : category + ' words'}** · Page ${page + 1}/${pages}\n` +
       (visible.length ? visible.map((item, i) => `${page * 10 + i + 1}. ` + (view === 'images'
         ? `[${item.name.replace(/[\[\]\\]/g, '')}](${item.link})` : item.name.replace(/[\x60*~_]/g, '\\$&'))).join('\n') : '*Nothing saved here yet.*') +
+      (view === 'words' && category === 'Racist' && entry.words.includes('n-word')
+        ? '\n\nThe n-word entry also filters common variations. Remove it to disable that extra filter.' : '') +
       (notice ? '\n\n' + notice : ''));
   const categorySelect = new StringSelectMenuBuilder().setCustomId(prefix + ':category').setPlaceholder('Choose category')
     .addOptions(Object.keys(categories).map(name => ({ label: name, value: name, default: name === category })));
