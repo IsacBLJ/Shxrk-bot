@@ -1,4 +1,5 @@
 import sharp from 'sharp';
+import { chartText } from './chart-font.js';
 
 const colors = { skeleton: '#e5e7eb', creeper: '#65d66e', pig: '#f48fb1', spider: '#f04b59',
   'iron-golem': '#d6ad83', 'zombified-piglin': '#ee927e', blaze: '#f6c453', cow: '#b59a83', zombie: '#74ad70' };
@@ -62,9 +63,7 @@ export async function renderSpawnerLineChart(type, points, side, range, start, n
   const high = Math.max(low + step * 2, Math.ceil((max + padding) / step) * step);
   const x = t => left + (t - axisStart) / Math.max(1, now - axisStart) * (right - left);
   const y = p => bottom - (p - low) / (high - low) * (bottom - top);
-  const label = (x, y, text, anchor = 'start', fill = '#b7bdc8', size = 14, weight = 400) =>
-    '<text x="' + x + '" y="' + y + '" text-anchor="' + anchor + '" fill="' + fill +
-    '" font-size="' + size + '" font-weight="' + weight + '">' + escape(text) + '</text>';
+  const label = chartText;
   let svg = '<svg xmlns="http://www.w3.org/2000/svg" width="720" height="318" font-family="Arial,sans-serif">' +
     '<rect x="1" y="1" width="718" height="316" rx="12" fill="#202226" stroke="#42454b" stroke-width="2"/>';
   for (let i = 0; i <= 4; i++) {

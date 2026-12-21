@@ -1,6 +1,7 @@
 import sharp from 'sharp';
+import { chartText } from './chart-font.js';
 
-export const chartRanges = { '24h': 86400000, '7d': 604800000, '30d': 2592000000 };
+export const chartRanges = { '24h': 86400000, '7d': 604800000, '30d': 2592000000, all: 0 };
 const colors = {
   skeleton: '#e5e7eb', creeper: '#65d66e', pig: '#f48fb1', spider: '#f04b59',
   'iron-golem': '#d6ad83', 'zombified-piglin': '#ee927e', blaze: '#f6c453',
@@ -42,8 +43,8 @@ export async function renderPriceChart(series, range, side, now = Date.now()) {
   const low = Math.max(0, min - padding), ceiling = high + padding;
   const y = v => bottom - (v - low) / (ceiling - low) * (bottom - top);
   const x = t => plotLeft + (t - start) / (now - start) * (right - plotLeft);
-  const label = (x, y, text, size = 12, fill = '#aeb4bf', anchor = 'start', weight = 400) =>
-    `<text x="${x}" y="${y}" fill="${fill}" font-size="${size}" font-weight="${weight}" text-anchor="${anchor}">${escape(text)}</text>`;
+  const label = (x, y, text, size = 12, fill = '#aeb4bf', anchor = 'start') =>
+    chartText(x, y, text, anchor, fill, size);
   const height = Math.max(340, 290 + Math.ceil(series.length / 3) * 19);
   let svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 720 ${height}" font-family="Arial, sans-serif">
   <rect width="720" height="${height}" rx="12" fill="#242529"/>`;

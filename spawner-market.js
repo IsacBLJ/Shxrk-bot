@@ -3,7 +3,7 @@ import { fileURLToPath } from 'node:url';
 import { existsSync, readFileSync } from 'node:fs';
 import { brandedPanelEmbed } from './panel-brand.js';
 import { hasBotAdminRole } from './admin-role.js';
-import { chartRanges, renderPriceChart } from './spawner-price-chart.js';
+import { chartRanges } from './spawner-price-chart.js';
 import { observedPrices, renderSpawnerLineChart } from './spawner-line-chart.js';
 import { spawnerGuideCommand, handleSpawnerGuide } from './spawner-guide.js';
 import { stockCommands, initStockboard, handleStockInteraction, tickStockChecks, reportedStock, stockResetTime, requestRemainingStock, stockBoardPanel,
@@ -603,7 +603,8 @@ export async function marketPageWithChart(guild, page = 0, range = '24h', side =
   if (!Object.hasOwn(chartRanges, range)) range = '24h';
   if (!['buy', 'sell'].includes(side)) side = 'buy';
   const payload = marketPage(guild, page, true);
-  const now = Date.now(), start = now - chartRanges[range];
+  if (chartKey === '__all__') chartKey = 'skeleton';
+  const now = Date.now(), start = range === 'all' ? 0 : now - chartRanges[range];
   const audit = db.prepare('SELECT * FROM spawner_price_audit WHERE guild_id = ? AND changed_at >= ? ORDER BY changed_at, id')
     .all(guild, start);
   sampleChartPrices(guild, now);
@@ -613,24 +614,14 @@ export async function marketPageWithChart(guild, page = 0, range = '24h', side =
       WHERE p.guild_id = s.guild_id AND p.key = s.key AND p.side = s.side AND p.sampled_at < ?
     ))`).all(guild, side, start, start);
   const available = types(guild).filter(t => !t.hidden);
-  const all = chartKey === '__all__';
-  const selected = all ? null : available.find(t => t.key === chartKey) ?? available[0];
+  const selected = available.find(t => t.key === chartKey) ?? available[0];
   const panel = payload.components[0];
   panel.addSeparatorComponents(new SeparatorBuilder().setDivider(true).setSpacing(1));
-  if (selected || (all && available.length)) {
-    let image;
-    if (all) {
-      const series = available.map(t => {
-        const points = observedPrices(t, audit, samples, side, start, now);
-        return { key: t.key, name: t.name, points, changes: new Set(points.map(p => p.price)).size - 1 };
-      });
-      image = await renderPriceChart(series, range, side, now);
-    } else {
-      const points = observedPrices(selected, audit, samples, side, start, now);
-      image = await renderSpawnerLineChart(selected, points, side, range, start, now);
-    }
+  if (selected) {
+    const points = observedPrices(selected, audit, samples, side, start, now);
+    const image = await renderSpawnerLineChart(selected, points, side, range, start, now);
     const filename = 'spawner-chart-' + now + '.png';
-    const chartName = all ? 'All spawners' : selected.name;
+    const chartName = selected.name;
     panel.addTextDisplayComponents(new TextDisplayBuilder().setContent('### ' + chartName + ' · ' +
       (side === 'buy' ? 'Buy' : 'Sell') + ' price history\n-# Updated <t:' + Math.floor(now / 1000) + ':R>'))
       .addActionRowComponents(row(new StringSelectMenuBuilder().setCustomId('market:chartselect')
@@ -642,8 +633,7 @@ export async function marketPageWithChart(guild, page = 0, range = '24h', side =
     payload.files = [new AttachmentBuilder(image, { name: filename })];
   } else panel.addTextDisplayComponents(new TextDisplayBuilder().setContent('No spawners available to chart.'));
   panel.addActionRowComponents(row(
-      ...Object.keys(chartRanges).map(r => button('market:chart:' + r + ':' + side + ':range', r, r === range ? ButtonStyle.Primary : ButtonStyle.Secondary, r === range)),
-      button('market:chartall', 'All', all ? ButtonStyle.Primary : ButtonStyle.Secondary, all)))
+      ...Object.keys(chartRanges).map(r => button('market:chart:' + r + ':' + side + ':range', r === 'all' ? 'All' : r, r === range ? ButtonStyle.Primary : ButtonStyle.Secondary, r === range))))
     .addActionRowComponents(row(
       ...['buy', 'sell'].map(s => button('market:chart:' + range + ':' + s + ':side', s === 'buy' ? 'Buy prices' : 'Sell prices',
         s === 'buy' ? ButtonStyle.Success : ButtonStyle.Danger))));
@@ -2186,9 +2176,10 @@ export async function handleSpawnerInteraction(i) {
   if (action === 'chartall' && i.isButton()) {
     const panel = db.prepare('SELECT * FROM market_panels WHERE message_id = ? AND guild_id = ?').get(i.message.id, i.guildId);
     if (!panel) { await privateReply(i, { content: 'Please use the current spawner panel.' }); return true; }
-    db.prepare('UPDATE market_panels SET chart_key = ? WHERE message_id = ? AND guild_id = ?').run('__all__', i.message.id, i.guildId);
+    const key = panel.chart_key === '__all__' ? 'skeleton' : panel.chart_key;
+    db.prepare('UPDATE market_panels SET chart_key = ?, chart_range = ? WHERE message_id = ? AND guild_id = ?').run(key, 'all', i.message.id, i.guildId);
     await i.deferUpdate();
-    await i.editReply({ ...await marketPageWithChart(i.guildId, panel.page, panel.chart_range, panel.chart_side, '__all__'), attachments: [] });
+    await i.editReply({ ...await marketPageWithChart(i.guildId, panel.page, 'all', panel.chart_side, key), attachments: [] });
     return true;
   }
   if (action === 'chartselect' && i.isStringSelectMenu()) {
