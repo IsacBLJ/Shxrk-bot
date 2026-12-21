@@ -414,15 +414,16 @@ export async function handleSpawnerTaxInteraction(i, db, canPost) {
     try {
       const extension = /\.(png|jpe?g|webp|gif)$/i.exec(file.name ?? '')?.[1]?.toLowerCase() ?? 'png';
       const name = 'tax-proof.' + extension;
+      const recipients = [...new Set([i.guild.ownerId, '1475603515509440537', i.user.id])];
       const message = await channel.send({
-        content: '<@' + i.guild.ownerId + '>',
+        content: recipients.map(userId => '<@' + userId + '>').join(' '),
         embeds: [{ color: 0xd4af37, title: 'Tax Payment Proof',
           description: '**Paid by** · <@' + i.user.id + '>\n**Amount** · ' + amountText(amount),
           image: { url: 'attachment://' + name } }],
         files: [{ attachment: file.url, name }],
         components: [row(button('spawner-tax:accept:' + id, 'Accept', ButtonStyle.Success),
           button('spawner-tax:deny:' + id, 'Deny', ButtonStyle.Danger))],
-        allowedMentions: { users: [i.guild.ownerId], parse: [] },
+        allowedMentions: { users: recipients, parse: [] },
       });
       db.prepare('UPDATE spawner_tax_proofs SET channel_id = ?, message_id = ? WHERE id = ?').run(channel.id, message.id, id);
       await i.editReply('Your payment proof was sent for review.');
