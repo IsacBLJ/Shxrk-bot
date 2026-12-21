@@ -1701,14 +1701,17 @@ const tradeChecklistHeading = '## Rate the trade';
 
 function completionChecklist(id, customerId) {
   const confirmations = db.prepare('SELECT customer_confirmed, staff_confirmed FROM market_order_posts WHERE id = ?').get(id) ?? {};
-  const rating = db.prepare('SELECT stars FROM spawner_trade_ratings WHERE trade_id = ? AND customer_id = ?').get(id, customerId);
+  const rating = db.prepare('SELECT stars, reason FROM spawner_trade_ratings WHERE trade_id = ? AND customer_id = ?').get(id, customerId);
   const container = new ContainerBuilder().setAccentColor(0xd4af37)
     .addTextDisplayComponents(new TextDisplayBuilder().setContent(tradeChecklistHeading +
-      '\nCustomer, select a star rating for your Spawner Team experience and add a reason.'))
+      '\nCustomer, select a star rating for your Spawner Team experience to unlock Customer Confirm.'))
     .addActionRowComponents(row(...[1, 2, 3, 4, 5].map(stars => new ButtonBuilder()
       .setCustomId(`market:trade-rate:${id}:${stars}`).setLabel(String(stars))
       .setEmoji(tradeEmojis.star?.id ? { id: tradeEmojis.star.id, name: tradeEmojis.star.name } : '⭐')
-      .setStyle(rating?.stars === stars ? ButtonStyle.Success : ButtonStyle.Secondary).setDisabled(Boolean(rating)))));
+      .setStyle(rating?.stars === stars ? ButtonStyle.Success : ButtonStyle.Secondary).setDisabled(Boolean(confirmations.customer_confirmed)))));
+  if (rating && !confirmations.customer_confirmed) container.addActionRowComponents(row(
+    new ButtonBuilder().setCustomId(`market:trade-rate-reason:${id}:${rating.stars}`)
+      .setLabel(rating.reason ? 'Edit reason' : 'Add reason (optional)').setStyle(ButtonStyle.Secondary)));
   container.addSeparatorComponents(new SeparatorBuilder().setDivider(true).setSpacing(1))
     .addTextDisplayComponents(new TextDisplayBuilder().setContent('**Final confirmation**\n-# Customer · ' +
       (confirmations.customer_confirmed ? 'Confirmed' : rating ? 'Ready' : 'Awaiting rating') + '  |  Team · ' +
@@ -1732,8 +1735,9 @@ async function publishTradeRating(client, guild, id, staffId) {
   finally { publishingRatings.delete(lock); }
 }
 function retryTradeRatings(client, guild) {
-  const pending = db.prepare(`SELECT trade_id, staff_id FROM spawner_trade_ratings
-    WHERE guild_id = ? AND staff_id IS NOT NULL AND (log_sent = 0 OR dm_sent = 0)`).all(guild);
+  const pending = db.prepare(`SELECT r.trade_id, r.staff_id FROM spawner_trade_ratings r
+    JOIN market_order_posts p ON p.id = r.trade_id
+    WHERE r.guild_id = ? AND p.customer_confirmed = 1 AND r.staff_id IS NOT NULL AND (r.log_sent = 0 OR r.dm_sent = 0)`).all(guild);
   for (const rating of pending) {
     if (Date.now() - (ratingAttempts.get(guild + ':' + rating.trade_id) ?? 0) < 15 * 60 * 1000) continue;
     void publishTradeRating(client, guild, rating.trade_id, rating.staff_id)
@@ -1749,7 +1753,7 @@ async function publishTradeRatingUnlocked(client, guild, id, staffId) {
   db.prepare('UPDATE spawner_trade_ratings SET staff_id = ? WHERE trade_id = ?').run(target, id);
   const text = '**Rating** · ' + tradeEmoji('star', '⭐').repeat(rating.stars) + ' (' + rating.stars + '/5)\n' +
     '**Customer** · <@' + rating.customer_id + '>\n**Spawner Team** · <@' + target + '>\n' +
-    '**Trade** · #' + String(id).padStart(4, '0') + '\n**Reason** · ' + rating.reason.replace(/@/g, '@\u200b');
+    '**Trade** · #' + String(id).padStart(4, '0') + '\n**Reason** · ' + (rating.reason || 'No reason provided').replace(/@/g, '@\u200b');
   if (!rating.log_sent) {
     try {
       const logId = db.prepare('SELECT log_channel FROM market_settings WHERE guild_id = ?').get(guild)?.log_channel;
@@ -1779,7 +1783,7 @@ export async function refreshTradeChecklists(client, guildId) {
         if (message.author?.id !== client.user?.id) continue;
         const components = JSON.stringify(message.components);
         if (!components.includes(`market:trade-confirm:${post.id}:`)) continue;
-        if (components.includes(tradeChecklistHeading) && components.includes(`market:trade-confirm:${post.id}:customer`) &&
+        if (components.includes('unlock Customer Confirm') && components.includes(`market:trade-confirm:${post.id}:customer`) &&
             (!tradeEmojis.star?.id || components.includes(tradeEmojis.star.id)) && !components.includes('Do you have more?')) continue;
         await message.edit(completionChecklist(post.id, post.user_id));
         updated++;
@@ -1831,24 +1835,36 @@ async function handleTradeControl(i, action, rawId, field, value, checklistOwner
   if (action === 'trade-rate' || action === 'trade-rate-reason') {
     const stars = Number(field);
     if (!customer || !Number.isInteger(stars) || stars < 1 || stars > 5) return reject('Only the customer can rate this trade.');
-    if (db.prepare('SELECT 1 FROM spawner_trade_ratings WHERE trade_id = ?').get(id)) return reject('This trade has already been rated.');
+    if (db.prepare('SELECT customer_confirmed FROM market_order_posts WHERE id = ?').get(id)?.customer_confirmed) {
+      return reject('Your rating has already been confirmed.');
+    }
     if (action === 'trade-rate' && i.isButton()) {
+      const staffId = post.trade_staff_id ?? post.claimed_by ?? null;
+      db.prepare(`INSERT INTO spawner_trade_ratings
+        (trade_id, guild_id, customer_id, staff_id, stars, reason, created_at) VALUES (?, ?, ?, ?, ?, '', ?)
+        ON CONFLICT(trade_id) DO UPDATE SET stars = excluded.stars
+        WHERE spawner_trade_ratings.customer_id = excluded.customer_id`)
+        .run(id, i.guildId, i.user.id, staffId === i.user.id ? null : staffId, stars, Date.now());
+      await i.update(completionChecklist(id, post.user_id));
+      return true;
+    }
+    const savedRating = db.prepare('SELECT reason FROM spawner_trade_ratings WHERE trade_id = ? AND customer_id = ?')
+      .get(id, i.user.id);
+    if (!savedRating) return reject('Select a star rating first.');
+    if (action === 'trade-rate-reason' && i.isButton()) {
+      const input = new TextInputBuilder().setCustomId('reason').setLabel('Reason for your rating')
+        .setStyle(TextInputStyle.Paragraph).setRequired(false).setMaxLength(1000);
+      if (savedRating.reason) input.setValue(savedRating.reason);
       await i.showModal(new ModalBuilder().setCustomId(`market:trade-rate-reason:${id}:${stars}`)
-        .setTitle('Reason for your rating').addComponents(row(new TextInputBuilder().setCustomId('reason')
-          .setLabel('Why did you choose this rating?').setStyle(TextInputStyle.Paragraph).setRequired(true).setMaxLength(1000))));
+        .setTitle('Reason for your rating').addComponents(row(input)));
       return true;
     }
     if (action !== 'trade-rate-reason' || !i.isModalSubmit()) return reject('This rating control is unavailable.');
     const reason = i.fields.getTextInputValue('reason').trim();
-    if (!reason) return reject('Please enter a reason for your rating.');
-    const staffId = post.trade_staff_id ?? post.claimed_by ?? null;
-    const inserted = db.prepare(`INSERT OR IGNORE INTO spawner_trade_ratings
-      (trade_id, guild_id, customer_id, staff_id, stars, reason, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`)
-      .run(id, i.guildId, i.user.id, staffId === i.user.id ? null : staffId, stars, reason, Date.now());
-    if (!inserted.changes) return reject('This trade has already been rated.');
+    db.prepare('UPDATE spawner_trade_ratings SET reason = ? WHERE trade_id = ? AND customer_id = ?')
+      .run(reason, id, i.user.id);
     if (i.isFromMessage?.()) await i.update(completionChecklist(id, post.user_id));
-    else await privateReply(i, { content: 'Your rating was saved.' });
-    void publishTradeRating(i.client, i.guildId, id).catch(error => console.warn('Could not publish rating.', error.code ?? error.message));
+    else await privateReply(i, { content: 'Your rating reason was saved.' });
     return true;
   }
   if (action === 'trade-complete' && i.isButton()) {
@@ -1862,7 +1878,7 @@ async function handleTradeControl(i, action, rawId, field, value, checklistOwner
     if (field === 'customer' && !customer || field === 'team' && !trader ||
       !['customer', 'team', 'shared', i.user.id].includes(field)) return reject('Only the matching side can use this confirmation button.');
     if (field !== 'team' && !db.prepare('SELECT 1 FROM spawner_trade_ratings WHERE trade_id = ? AND customer_id = ?').get(id, post.user_id)) {
-      return reject('The customer must submit a star rating and reason first.');
+      return reject('The customer must select a star rating first.');
     }
     action = 'trade-complete';
   }
@@ -1914,7 +1930,7 @@ async function handleTradeControl(i, action, rawId, field, value, checklistOwner
     const updated = db.prepare('SELECT * FROM market_order_posts WHERE id = ?').get(id);
     completed = Boolean(updated.customer_confirmed && updated.staff_confirmed);
     if (!completed) {
-      if (!customer) void publishTradeRating(i.client, i.guildId, id, i.user.id)
+      if (customer || updated.customer_confirmed) void publishTradeRating(i.client, i.guildId, id, customer ? undefined : i.user.id)
         .catch(error => console.warn('Could not publish rating.', error.code ?? error.message));
       await i.update(completionChecklist(id, post.user_id));
       return true;
