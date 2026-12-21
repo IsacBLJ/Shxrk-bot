@@ -633,10 +633,10 @@ export async function marketPageWithChart(guild, page = 0, range = '24h', side =
     payload.files = [new AttachmentBuilder(image, { name: filename })];
   } else panel.addTextDisplayComponents(new TextDisplayBuilder().setContent('No spawners available to chart.'));
   panel.addActionRowComponents(row(
-      ...Object.keys(chartRanges).map(r => button('market:chart:' + r + ':' + side + ':range', r === 'all' ? 'All' : r, r === range ? ButtonStyle.Primary : ButtonStyle.Secondary, r === range))))
+      ...['buy', 'sell'].map(s => button('market:chart:' + range + ':' + s + ':side', s === 'buy' ? 'Buy Chart' : 'Sell Chart',
+        s === 'buy' ? ButtonStyle.Success : ButtonStyle.Danger))))
     .addActionRowComponents(row(
-      ...['buy', 'sell'].map(s => button('market:chart:' + range + ':' + s + ':side', s === 'buy' ? 'Buy prices' : 'Sell prices',
-        s === 'buy' ? ButtonStyle.Success : ButtonStyle.Danger))));
+      ...Object.keys(chartRanges).map(r => button('market:chart:' + r + ':' + side + ':range', r === 'all' ? 'All' : r, r === range ? ButtonStyle.Primary : ButtonStyle.Secondary, r === range))));
   return payload;
 }
 
