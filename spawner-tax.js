@@ -86,6 +86,7 @@ export function recordSpawnerTax(db, post) {
 
 // Recover completed team trades that predate the tax ledger or were missed during a restart.
 export function recoverSpawnerTax(db, guild) {
+  if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'market_order_posts'").get()) return 0;
   const posts = db.prepare(`SELECT p.* FROM market_order_posts p
     WHERE p.guild_id = ? AND p.kind = 'team' AND p.status = 'fulfilled'
       AND COALESCE(p.trade_staff_id, p.claimed_by) IS NOT NULL
@@ -183,6 +184,14 @@ export function traderProfilePanel(db, guild, user) {
 
 export function taxBoardPanel(db, guild, requested = 0) {
   const entries = balances(db, guild).filter(entry => entry.balance > 0 || entry.unpriced > 0);
+  // Show recent tax-free completions without creating a payable balance.
+  const freeTrades = db.prepare(`SELECT user_id, COUNT(*) AS count FROM spawner_tax_entries
+    WHERE guild_id = ? AND amount = 0 AND created_at >= ? GROUP BY user_id`).all(guild, Date.now() - 86400000);
+  for (const free of freeTrades) {
+    const existing = entries.find(entry => entry.user_id === free.user_id);
+    if (existing) existing.free = free.count;
+    else entries.push({ user_id: free.user_id, balance: 0, tickets: 0, unpriced: 0, free: free.count });
+  }
   const pages = Math.max(1, Math.ceil(entries.length / 5));
   const page = Math.max(0, Math.min(requested, pages - 1));
   const total = entries.reduce((sum, entry) => sum + entry.balance, 0);
@@ -197,8 +206,9 @@ export function taxBoardPanel(db, guild, requested = 0) {
     panel.addSectionComponents(new SectionBuilder().addTextDisplayComponents(display(
       '**' + amountText(entry.balance) + '** · <@' + entry.user_id + '>\n-# ' +
       Math.max(0, entry.tickets) + ' taxed ticket' + (entry.tickets === 1 ? '' : 's') +
+      (entry.free ? ' · ' + entry.free + ' tax-free completed in 24h' : '') +
       (entry.unpriced ? ' · ' + entry.unpriced + ' awaiting rate review' : '')))
-      .setButtonAccessory(button('spawner-tax:paid:' + entry.user_id, 'I paid', ButtonStyle.Success, entry.balance <= 0)));
+      .setButtonAccessory(button('spawner-tax:paid:' + entry.user_id, entry.balance > 0 ? 'I paid' : 'No tax', ButtonStyle.Success, entry.balance <= 0)));
   }
   if (!entries.length) panel.addTextDisplayComponents(display('No outstanding tax.'));
   panel.addActionRowComponents(row(
@@ -209,13 +219,21 @@ export function taxBoardPanel(db, guild, requested = 0) {
 }
 
 export async function refreshTaxBoards(client, db, guild) {
+  // Reconcile completed trades before rendering, including trades completed before a restart.
+  recoverSpawnerTax(db, guild);
   await clearResolvedTaxProofs(client, db, guild);
   for (const board of db.prepare('SELECT * FROM spawner_tax_boards WHERE guild_id = ?').all(guild)) {
     try {
       const channel = await client.channels.fetch(board.channel_id);
       if (!channel || channel.guildId !== guild) continue;
       const message = await channel.messages.fetch(board.message_id);
-      await message.edit(taxBoardPanel(db, guild));
+      const payload = taxBoardPanel(db, guild);
+      // Older boards used embeds. Discord requires them to be cleared when converting to V2.
+      if (!message.flags?.has?.(MessageFlags.IsComponentsV2)) {
+        payload.content = null;
+        payload.embeds = [];
+      }
+      await message.edit(payload);
     } catch (error) {
       if (error.code === 10008 || error.code === 10003) db.prepare('DELETE FROM spawner_tax_boards WHERE message_id = ?').run(board.message_id);
       else console.warn('Could not refresh tax board.', error.code ?? error.message);
@@ -303,6 +321,7 @@ export async function handleSpawnerTaxInteraction(i, db, canPost) {
     if (!i.guildId || !canPost(i.member, i.guildId)) {
       await privateReply(i, 'Only spawner managers or bot admins can post the tax board.'); return true;
     }
+    recoverSpawnerTax(db, i.guildId);
     await i.reply(taxBoardPanel(db, i.guildId));
     const message = await i.fetchReply();
     db.prepare('INSERT OR IGNORE INTO spawner_tax_boards VALUES (?, ?, ?)').run(i.guildId, i.channelId, message.id);

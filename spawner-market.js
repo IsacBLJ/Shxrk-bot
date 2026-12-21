@@ -1968,7 +1968,8 @@ async function handleTradeControl(i, action, rawId, field, value, checklistOwner
           .run(post.source_id, post.source_id);
       }
     });
-    if (completed) void refreshTaxBoards(i.client, db, i.guildId);
+    if (completed) void refreshTaxBoards(i.client, db, i.guildId)
+      .catch(error => console.error('Could not refresh tax boards after trade completion.', error.code ?? error.message));
     if (completed) {
       const finished = db.prepare('SELECT * FROM market_order_posts WHERE id = ?').get(id);
       const trader = finished.trade_staff_id ?? finished.claimed_by;
@@ -3011,6 +3012,7 @@ export function restoreSpawnerMarket(client, guild) {
   if (marketTimer) clearInterval(marketTimer);
   let teamTicketsMigrated = false;
   let lastChartBucket = 0;
+  let lastTaxRefresh = Date.now();
   const tick = async () => {
     retryTradeRatings(client, guild);
     await closeDeclinedPriceOffers(client, guild);
@@ -3030,6 +3032,10 @@ export function restoreSpawnerMarket(client, guild) {
       refresh = true;
     }
     if (refresh) await refreshMarketPanels(client, guild);
+    if (Date.now() - lastTaxRefresh >= 300000) {
+      await refreshTaxBoards(client, db, guild);
+      lastTaxRefresh = Date.now();
+    }
     db.prepare('DELETE FROM market_drafts WHERE expires <= ?').run(Date.now());
     await notifyIdleClaims(client, guild);
   };
