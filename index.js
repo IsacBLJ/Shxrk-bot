@@ -40,6 +40,9 @@ const isConfigurationCommand = (name) => Boolean(name && (name.startsWith('confi
   ['ticketlogs', 'moderationlogs', 'automod'].includes(name)));
 
 function commandAccess(context, name) {
+  if (name === 'spawner' && context.isChatInputCommand?.() && context.options?.getSubcommand(false) === 'cmds') {
+    return { allowed: Boolean(context.guildId), permission: 0n };
+  }
   const rule = commandRule(name);
   if (!rule) return null;
   const extraRole = rule.tier === 'giveaway' ? getGiveawayCreatorRole(context.guildId)

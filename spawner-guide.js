@@ -84,33 +84,80 @@ Edit or add spawners, set prices and minimum quantities, choose buttons or dropd
 **/spawnerrules** · Post the Spawner Team rules and guidelines.`],
 ];
 
-export function spawnerGuidePanel(page = 0) {
-  page = Math.max(0, Math.min(Number(page) || 0, pages.length - 1));
-  const [name, content] = pages[page];
+const commandPages = [
+  ['Trading', `## Spawner commands · Trading
+**/buy spawner** · Open a buy ticket.
+**/sell spawner** · Open a sell ticket.
+**/spawnercalc type how-many sell-or-buy** · Calculate a trade total.
+**/tradehistory [member]** · View completed trades.
+**/traderprofile [member]** · View a trader’s record and tax.
+**/toptraders** · Show the trader leaderboard.
+**/setign ign** · Save your staff Minecraft IGN.
+**!oi** · Request a status update in a claimed Spawner Team ticket.`],
+  ['Prices', `## Spawner commands · Prices
+**/spawner buy type price** · Set the panel’s Buy price.
+**/spawner sell type price** · Set the panel’s Sell price.
+**/spawnerprice set type side amount** · Set either price.
+**/pricehistory type [side]** · View recorded price changes.
+**!sp** · Show price command help.
+**!sp buy type amount** · Set the panel’s Buy price.
+**!sp sell type amount** · Set the panel’s Sell price.
+**@bot type webuy amount** · Set the panel’s Sell price.
+**@bot type wesell amount** · Set the panel’s Buy price.
+Use amounts like 15m or 1.5b. Price changes require the configured manager role or bot admin access.`],
+  ['Stock and tax', `## Spawner commands · Stock and tax
+**/stockboard** · Post the team stock board.
+**/stockcheck** · Send a stock check now.
+**/taxboard** · Post outstanding tax balances.
+**/taxhistory [member]** · View tax history.
+**/forcetax member amount action** · Add or remove tax.
+**/taxremind** · Preview tax reminders for selected members or everyone owing tax.
+Use the stock check to update quantities and **I paid** on the tax board to submit proof.`],
+  ['Management', `## Spawner commands · Management
+**/configurespawner** · Configure roles, prices, minimums, layouts and ticket categories.
+**/spawnerhide type** · Hide a type and close its linked tickets.
+**/market close category reason** · Close tickets in one market category.
+**/market wipe reason** · Close all market tickets.
+**/spawnerrules** · Post the team rules.
+**/spawnerguide** · Explain the full spawner system.
+**/spawner cmds** · Open this command list.
+**/configurelogs** · Configure spawner log channels under Spawner.
+Management commands require the configured roles or bot admin access.`],
+];
+
+export function spawnerGuidePanel(page = 0, commands = false) {
+  const sections = commands ? commandPages : pages;
+  const prefix = commands ? 'spawner-cmds' : 'spawner-guide';
+  page = Math.max(0, Math.min(Number(page) || 0, sections.length - 1));
+  const [name, content] = sections[page];
   const row = (...items) => new ActionRowBuilder().addComponents(items);
-  const button = (n, label, disabled) => new ButtonBuilder().setCustomId(`spawner-guide:page:${n}`)
+  const button = (n, label, disabled) => new ButtonBuilder().setCustomId(`${prefix}:page:${n}`)
     .setLabel(label).setStyle(ButtonStyle.Secondary).setDisabled(disabled);
   const panel = new ContainerBuilder().setAccentColor(0xd4af37)
     .addTextDisplayComponents(new TextDisplayBuilder().setContent(content))
     .addSeparatorComponents(new SeparatorBuilder().setDivider(true).setSpacing(1))
-    .addActionRowComponents(row(new StringSelectMenuBuilder().setCustomId('spawner-guide:select')
-      .setPlaceholder('Choose a guide section').addOptions(pages.map(([label], index) => ({
+    .addActionRowComponents(row(new StringSelectMenuBuilder().setCustomId(prefix + ':select')
+      .setPlaceholder('Choose a section').addOptions(sections.map(([label], index) => ({
         label, value: String(index), default: index === page,
       })))))
     .addActionRowComponents(row(button(page - 1, 'Previous', page === 0),
-      button(page, `${name} · ${page + 1}/${pages.length}`, true), button(page + 1, 'Next', page === pages.length - 1)));
+      button(page, `${name} · ${page + 1}/${sections.length}`, true), button(page + 1, 'Next', page === sections.length - 1)));
   return { flags: MessageFlags.IsComponentsV2, components: [panel], allowedMentions: { parse: [] } };
 }
 
 export async function handleSpawnerGuide(i) {
+  if (i.isChatInputCommand() && i.commandName === 'spawner' && i.options.getSubcommand(false) === 'cmds') {
+    await i.reply(spawnerGuidePanel(0, true)); return true;
+  }
   if (i.isChatInputCommand() && i.commandName === 'spawnerguide') {
     await i.reply(spawnerGuidePanel());
     return true;
   }
-  if (!i.customId?.startsWith('spawner-guide:')) return false;
+  const commands = i.customId?.startsWith('spawner-cmds:');
+  if (!commands && !i.customId?.startsWith('spawner-guide:')) return false;
   const raw = i.isStringSelectMenu() ? i.values[0] : i.isButton() ? i.customId.split(':')[2] : null;
   const page = Number(raw);
-  if (raw === null || !Number.isInteger(page) || page < 0 || page >= pages.length) return true;
-  await i.update(spawnerGuidePanel(page));
+  if (raw === null || !Number.isInteger(page) || page < 0 || page >= (commands ? commandPages : pages).length) return true;
+  await i.update(spawnerGuidePanel(page, commands));
   return true;
 }

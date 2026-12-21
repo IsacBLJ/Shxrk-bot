@@ -409,6 +409,7 @@ export const marketCommands = [
       .addChoices({ name: 'Sell (you sell to us – we pay you)', value: 'sell' },
         { name: 'Buy (you buy from us – you pay us)', value: 'buy' })),
   new SlashCommandBuilder().setName('spawner').setDescription('Update spawner prices.')
+    .addSubcommand(sub => sub.setName('cmds').setDescription('List spawner slash and prefix commands.'))
     .addSubcommand(sub => sub.setName('buy').setDescription('Set the Buy price on the spawner panel.')
       .addStringOption(namedTypeOption)
       .addStringOption(o => o.setName('price').setDescription('Price per spawner, e.g. 17m').setRequired(true)))
