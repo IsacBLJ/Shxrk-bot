@@ -142,7 +142,7 @@ export function restoreConfigurationSnapshot(guildId, snapshot) {
           const insert = db.prepare('INSERT INTO "' + table + '" (' + columns.map(c => '"' + c + '"').join(',') + ') VALUES (' + columns.map(() => '?').join(',') + ')');
           for (const row of check.rows) {
             if (!db.prepare('SELECT 1 FROM stock_rounds WHERE id=? AND guild_id=?').get(row.round_id, guildId)) throw new Error('Invalid stock check owner');
-            insert.run(...columns.map(c => row[c] ?? null));
+            insert.run(...columns.map(c => c === 'edited_at' ? (row[c] ?? 0) : (row[c] ?? null)));
           }
         }
       }
