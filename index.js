@@ -926,7 +926,7 @@ client.on(Events.InteractionCreate, async (interaction) => {
       xpFullCommand.name, ...activityLeaderboards.map((command) => command.name),
     ]);
     const commandChannelId = interaction.guildId ? getActivityChannels(interaction.guildId).commands : null;
-    if (channelRestrictedCommands.has(interaction.commandName) && commandChannelId &&
+    if (!hasBotAdminRole(interaction.member, interaction.guildId) && channelRestrictedCommands.has(interaction.commandName) && commandChannelId &&
       interaction.channelId !== commandChannelId) {
       await interaction.reply({ content: `Not here, please → <#${commandChannelId}>`,
         flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } });
@@ -1762,7 +1762,7 @@ client.on(Events.MessageCreate, async (message) => {
       const rankCommandMatch = message.content.trim().match(/^!rank(?:\s+<@!?(\d+)>)?$/i);
       if (rankCommandMatch) {
         const commandChannelId = getActivityChannels(message.guildId).commands;
-        if (commandChannelId && message.channelId !== commandChannelId) {
+        if (!hasBotAdminRole(message.member, message.guildId) && commandChannelId && message.channelId !== commandChannelId) {
           await message.reply({
             content: `Not here, please → <#${commandChannelId}>`,
             allowedMentions: { parse: [], repliedUser: false },
