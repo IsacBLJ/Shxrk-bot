@@ -696,6 +696,9 @@ client.once(Events.ClientReady, async (readyClient) => {
     try {
       await restoreConfiguration(configGuild);
       await recoverTicketPrimaryRole(configGuild);
+      console.log(getTicketPrimaryStaffRole(configGuild.id)
+        ? 'Primary ticket staff role is configured.'
+        : 'No primary ticket staff role was found in the backup or existing panels.');
       await saveConfiguration(configGuild);
       console.log('Configuration backup is ready.');
     } catch (error) {
