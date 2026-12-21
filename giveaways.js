@@ -190,7 +190,7 @@ export const configureGiveawaysCommand = new SlashCommandBuilder()
 const GIFT_EMOJI_ID = '1581363396366835802';
 const CLAIM_GIVEAWAY_EMOJI_ID = applicationEmojiConfig.giveaway_claim;
 const GIFT_THUMBNAIL_NAME = 'giveaway-present.png';
-const giftThumbnailPath = fileURLToPath(new URL(`./assets/${GIFT_THUMBNAIL_NAME}`, import.meta.url));
+const giftThumbnailPath = fileURLToPath(new URL(`./${GIFT_THUMBNAIL_NAME}`, import.meta.url));
 const giftThumbnailAttachment = () => new AttachmentBuilder(giftThumbnailPath, { name: GIFT_THUMBNAIL_NAME });
 const buttonId = (messageId) => `giveaway:join:${messageId}`;
 const endTimers = new Map();

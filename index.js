@@ -1,4 +1,3 @@
-import { restoreConfiguration, saveConfiguration, startConfigurationBackups } from './configuration-backup.js';
 import { ActionRowBuilder, ApplicationFlagsBitField, ButtonBuilder, ButtonStyle, ChannelSelectMenuBuilder, ChannelType, Client, ContainerBuilder, EmbedBuilder, Events, GatewayIntentBits, MessageFlags, Partials, PermissionFlagsBits, REST, RoleSelectMenuBuilder, Routes, SectionBuilder, SlashCommandBuilder, StringSelectMenuBuilder, TextDisplayBuilder, ThumbnailBuilder } from 'discord.js';
 import { applications, configureApply, handleApplication, handleApplicationAnswer, handleApplicationConfigInteraction, handleApplicationVisibilityCommand, hideApplication, postApplicationPanel, refreshApplicationPanels, recoverApplicationReviewQueue, restoreApplicationClosures, unhideApplication } from './applications.js';
 import { applicationReviewCommand, handleApplicationReviewUI, refreshReviewDashboard } from './application-review-ui.js';
@@ -6,8 +5,8 @@ import { formatActivityIdentity } from './activity-logs.js';
 import { afkCommand, handleAfkInteraction, handleAfkMessage, handleAfkVoice } from './afk.js';
 import { pollCommand, handlePollInteraction, restorePolls } from './polls.js';
 import { remindCommand, handleRemindInteraction, restoreReminders } from './reminders.js';
-import { stickmsgCommands, handleStickyActivity, handleStickyInteraction, handleStickyPrefix, routeStickyPanelInteraction } from './stickmsg.js';
-import { marketCommands, handleSpawnerInteraction, handleSpawnerMessage, restoreSpawnerMarket, restoreSpawnerSettings, recordSpawnerTicketResponse, getTrustedSpawnerTicketIds, getSpawnerTicketPanelSettings } from './spawner-market.js';
+import { stickmsgCommands, handleStickyActivity, handleStickyInteraction, handleStickyPrefix } from './stickmsg.js';
+import { marketCommands, handleSpawnerInteraction, handleSpawnerMessage, restoreSpawnerMarket, recordSpawnerTicketResponse, getTrustedSpawnerTicketIds, getSpawnerTicketPanelSettings } from './spawner-market.js';
 import { logGuildMessageDelete, logGuildMessageEdit, logModerationAuditEntry, logModerationEvent, logReactionCleanup, logVoiceStateChange, rememberGuildMessage, seedRecentGuildMessages } from './moderation-logs.js';
 import { addReactionXpOnce, addVoiceTimeSeconds, awardXpWithCooldown, clearGuildActivityData, clearUserActivityData, countMessage, getActivityLeaderboardRows, getMessageCount, getMessageXp, getVoiceTimeSeconds, getXpRank, messageXpForContent, setMessageXp } from './message-counts.js';
 import { awardActivityRoles, clearActivityRoleReward, getActivityChannels, getActivityProgress, getActivityRoleLevels, getActivityRoleRewards, getActivityVoiceChannels, getActivityXpBlacklist, getModerationLogChannel, getNextActivityRole, getXpForActivityLevel, isActivityVoiceChannelEnabled, isActivityXpBlacklisted, setActivityChannel, setActivityRoleReward, setActivityVoiceChannels, setActivityXpBlacklist, setModerationLogChannel } from './activity-roles.js';
@@ -19,32 +18,28 @@ import { brandedPanelEmbed, removeLegacyPanelSignatures, recolorExistingPanels, 
 import { panelAddCommand, handlePanelAdd, panelIdCheckCommand, editPanelCommand, handlePanelManagement, basePostCommand, handleBasePost, refreshLegacyBasePosts, forgetDeletedBasePanel } from './panel-add.js';
 import { configureWb, configureWelcomeGoodbye, handleWelcomeGoodbyeInteraction, postWelcomeGoodbyeSetup, sendGoodbyeMessage, sendWelcomeMessage } from './welcome-goodbye.js';
 import { configureGiveawaysCommand, dailyGiveawayCommand, dailyToggleCommand, getGiveawayCreatorRole, giveawayCommand, handleGiveawayInteraction, handleGiveawayPrefixCommand, handleGiveawaySponsorMessage, quickdropToggleCommand, refreshGiveawayPanels, restoreDailyGiveawaySchedules, restoreGiveawayTimers, restoreQuickdropSchedules } from './giveaways.js';
-import { configurePrivacyCommand, handleChannelControlPrefixCommand, handleChannelLockInteraction, handleNativePingProtection, handlePingProtectionCommand, handlePingProtectionInteraction, handleProtectedMemberMention, handleSlowmodeInteraction, privacySetupPanel, restoreNativePingProtection, slowmodeCommand } from './channel-controls.js';
+import { configurePrivacyCommand, handleChannelControlPrefixCommand, handleChannelLockInteraction, handlePingProtectionCommand, handlePingProtectionInteraction, handleProtectedMemberMention, handleSlowmodeInteraction, privacySetupPanel, removeLegacyPingProtectionRules, slowmodeCommand } from './channel-controls.js';
 import { adminRoleCommand, denyCommandAccess, grantBotAdminBypass, handleAdminRoleInteraction, hasBotAdminRole } from './admin-role.js';
 import { configureLogsCommand, handleConfigureLogs } from './configure-logs.js';
-import { automodCommand, enforceAutomodImages, handleAutomodPrefix, handleServerAutomodInteraction, restoreServerAutomod } from './server-automod.js';
 import { formatConfigurationResponses } from './config-format.js';
 import { configureModerationCommand, handleModerationInteraction, handleModerationPrefixCommand, moderationSlashCommands } from './moderation-commands.js';
 import { searchMemberCommand, handleMemberSearchInteraction, handleMemberSearchMessage } from './search-member.js';
 import { helpCommand, handleHelpInteraction, handleHelpMessage, setHelpCommands } from './help.js';
-import { handleRolePrefix } from './role-command.js';
 import { handleServerInfo, serverInfoCommand } from './server-info.js';
 import { handleStatsInteraction, recordMemberJoin, seedMemberJoins, statsCommand } from './member-stats.js';
 import { handleSayInteraction, sayCommand } from './say.js';
 import { calcCommand, handleCalcInteraction } from './calculator.js';
 import { ticketSearchCommand, handleTicketSearch } from './ticket-search.js';
 import { canUseBotCommand, commandRule, grantCommandPermissionView, prefixCommandName } from './command-access.js';
+import { roleAllCommand, handleRoleAll } from './role-all.js';
 import { clearLegitReactions, handleLegitInteraction, handleLegitReaction, legitCommands, processLegitVotes, removeLegitVotesForMember } from './legit.js';
 
-const configurationPrefixes = ['am:', 'logs-config:', 'giveaway-config:', 'apply-config:', 'pingrole-setup:', 'wg:', 'privacy:',
+const configurationPrefixes = ['logs-config:', 'giveaway-config:', 'apply-config:', 'pingrole-setup:', 'wg:', 'privacy:',
   'channel-lock:', 'staffrole:', 'levelrole:', 'levelchannel:', 'staff-log:', 'moderation-config:', 'ticket-dest:', 'legit-config:'];
 const isConfigurationCommand = (name) => Boolean(name && (name.startsWith('configure') ||
-  ['ticketlogs', 'moderationlogs', 'automod'].includes(name)));
+  ['ticketlogs', 'moderationlogs'].includes(name)));
 
 function commandAccess(context, name) {
-  if (name === 'spawner' && context.isChatInputCommand?.() && context.options?.getSubcommand(false) === 'cmds') {
-    return { allowed: Boolean(context.guildId), permission: 0n };
-  }
   const rule = commandRule(name);
   if (!rule) return null;
   const extraRole = rule.tier === 'giveaway' ? getGiveawayCreatorRole(context.guildId)
@@ -65,7 +60,6 @@ if (!offlineInteractionTests && (!token || !serverId || !/^\d+$/.test(serverId))
 
 const intents = [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMessages, GatewayIntentBits.GuildMessageReactions,
   GatewayIntentBits.GuildVoiceStates, GatewayIntentBits.DirectMessages, GatewayIntentBits.GuildModeration,
-  GatewayIntentBits.AutoModerationExecution,
   ];
 if (guildMembersIntentEnabled) intents.push(GatewayIntentBits.GuildMembers);
 let messageContentEnabled = false;
@@ -696,17 +690,6 @@ client.once(Events.ClientReady, async (readyClient) => {
       return 0;
     });
   try {
-    await restoreSpawnerSettings(readyClient, serverId).catch(error =>
-      console.error('Could not restore spawner settings backup.', error.code ?? error.message));
-    const server = await readyClient.guilds.fetch(serverId);
-    try {
-      await restoreConfiguration(server);
-      await saveConfiguration(server);
-      console.log('Configuration backup is ready.');
-    } catch (error) {
-      console.error('Configuration backup unavailable. Check Manage Channels and backup channel permissions.', error.code ?? error.message);
-    }
-    startConfigurationBackups(server);
     restoreSpawnerMarket(readyClient, serverId);
     console.log(`Restored ${restorePolls(readyClient)} polls and ${restoreReminders(readyClient)} reminders.`);
     const restoredGiveaways = restoreGiveawayTimers(readyClient);
@@ -718,16 +701,14 @@ client.once(Events.ClientReady, async (readyClient) => {
     refreshGiveawayPanels(readyClient).then((refreshedGiveaways) => {
       console.log(`Refreshed ${refreshedGiveaways} giveaway panel${refreshedGiveaways === 1 ? '' : 's'}.`);
     }).catch((error) => console.error('Could not refresh giveaway panels.', error.code ?? error.message ?? ''));
-
-    await restoreServerAutomod(server).catch(error =>
-      console.error('Could not restore server AutoMod rules.', error.code ?? error.message));
+    const server = await readyClient.guilds.fetch(serverId);
     const managedCommands = [
       helpCommand, serverInfoCommand, statsCommand, sayCommand, calcCommand, ticketSearchCommand, panelAddCommand, panelIdCheckCommand, editPanelCommand, basePostCommand, ping, pingProtect, afkCommand, pollCommand, remindCommand, ...stickmsgCommands, ...marketCommands, giveawayCommand, dailyGiveawayCommand, configureGiveawaysCommand, dailyToggleCommand, quickdropToggleCommand,
       rankCommand, xpCommand, setLevelCommand, removeLevelCommand, xpFullCommand,
       ...activityLeaderboards, multiLeaderboard, myPoints, pointsLeaderboard, pointPanel,
       configureStaffRole, configureLevel, ticketLogs, moderationLogs, configureLogsCommand,
-      configurePrivacy, slowmode, automodCommand,
-      adminRoleCommand(),
+      configurePrivacy, slowmode,
+      adminRoleCommand(), roleAllCommand,
       configureModerationCommand, ...moderationSlashCommands, searchMemberCommand,
       configureWelcomeGoodbye, configureWb, configurePingRole, pingRoles, setPing, editPing, applications, configureApply, applicationReviewCommand,
       hideApplication, unhideApplication, ticketPanel, ...ticketCommands, ...ticketDestinationCommands, ...legitCommands,
@@ -776,9 +757,11 @@ client.once(Events.ClientReady, async (readyClient) => {
         .then(() => recolorExistingPanels(ticketGuild)).then(count => {
           if (count) console.log(`Recolored ${count} existing bot panels gold.`);
         }).catch(error => console.error('Could not recolor existing panels.', error.code ?? error.message));
-      await restoreNativePingProtection(ticketGuild).catch((error) => {
-        console.error('Could not restore native AutoMod ping protection. Check Manage Server permission.', error.code ?? error.message ?? '');
+      const removedLegacyPingRules = await removeLegacyPingProtectionRules(ticketGuild).catch((error) => {
+        console.error('Could not remove legacy AutoMod ping-protection rules.', error.code ?? error.message ?? '');
+        return 0;
       });
+      if (removedLegacyPingRules) console.log(`Removed ${removedLegacyPingRules} legacy AutoMod ping-protection rule${removedLegacyPingRules === 1 ? '' : 's'}.`);
       const { updated: applicationPanelsUpdated, unavailable: applicationPanelsUnavailable } = await refreshApplicationPanels(readyClient, ticketGuild.id);
       void refreshReviewDashboard(readyClient, ticketGuild.id);
       void recoverApplicationReviewQueue(ticketGuild).catch(error => console.error('Could not recover application reviews.', error.code ?? error.message));
@@ -808,14 +791,7 @@ client.once(Events.ClientReady, async (readyClient) => {
   }
 });
 
-client.on(Events.AutoModerationActionExecution, execution => {
-  if (execution.guild.id !== serverId) return;
-  void handleNativePingProtection(execution).catch(error =>
-    console.error('Could not handle AutoMod ping-protection warning.', error.code ?? error.message));
-});
-
 client.on(Events.InteractionCreate, async (interaction) => {
-  interaction = routeStickyPanelInteraction(interaction);
   const startedAt = performance.now();
   try {
     const access = interaction.isChatInputCommand() ? commandAccess(interaction, interaction.commandName) : null;
@@ -831,7 +807,7 @@ client.on(Events.InteractionCreate, async (interaction) => {
       return;
     }
     if (isConfiguration || interaction.customId?.startsWith('spawner-settings:')) formatConfigurationResponses(interaction);
-    if (await handleServerAutomodInteraction(interaction)) return;
+    if (await handleRoleAll(interaction)) return;
     if (await handleConfigureLogs(interaction)) return;
     if (await handleBasePost(interaction)) return;
     if (await handlePanelManagement(interaction)) return;
@@ -1281,9 +1257,6 @@ client.on(Events.InteractionCreate, async (interaction) => {
         .catch((replyError) => console.error('Could not send the component interaction error reply.', replyError.code ?? replyError.message ?? ''));
     }
   } finally {
-    if (interaction.guildId === serverId && interaction.guild && (interaction.isChatInputCommand() || interaction.customId)) {
-      await saveConfiguration(interaction.guild).catch(error => console.error('Configuration backup failed.', error.code ?? error.message));
-    }
     const elapsed = performance.now() - startedAt;
     if (interaction.isChatInputCommand() && elapsed > 1500) {
       console.warn(`Slash command /${interaction.commandName} handler took ${Math.round(elapsed)} ms (gateway ping: ${Math.round(client.ws.ping)} ms).`);
@@ -1754,10 +1727,6 @@ function syncVoiceXpSessions(guild) {
 }
 
 client.on(Events.MessageCreate, async (message) => {
-  if (message.guildId === serverId) {
-    try { if (await enforceAutomodImages(message)) return; }
-    catch (error) { console.error('Could not check AutoMod images.', error.code ?? error.message); }
-  }
   recordSpawnerTicketResponse(message);
   if (message.guildId === serverId) handleStickyActivity(message);
   if (message.guildId === serverId) {
@@ -1777,9 +1746,7 @@ client.on(Events.MessageCreate, async (message) => {
     }
     if (message.guild) grantBotAdminBypass(message.member, message.guildId, message);
     if (message.guildId && !message.author.bot && !message.webhookId && !message.system) {
-      if (messageContentEnabled && await handleRolePrefix(message)) return;
       if (messageContentEnabled && await handleSpawnerMessage(message)) return;
-      if (message.guildId === serverId && messageContentEnabled && await handleAutomodPrefix(message)) return;
       if (messageContentEnabled && await handleHelpMessage(message)) return;
       if (message.guildId === serverId && messageContentEnabled && await handleStickyPrefix(message)) return;
       if (messageContentEnabled && await handleMemberSearchMessage(message)) return;
@@ -1849,5 +1816,3 @@ try {
   client.destroy();
   process.exitCode = 1;
 }
-
-
