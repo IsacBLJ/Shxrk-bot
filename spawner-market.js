@@ -6,7 +6,7 @@ import { hasBotAdminRole } from './admin-role.js';
 import { chartRanges } from './spawner-price-chart.js';
 import { observedPrices, renderSpawnerLineChart } from './spawner-line-chart.js';
 import { spawnerGuideCommand, handleSpawnerGuide } from './spawner-guide.js';
-import { stockCommands, initStockboard, handleStockInteraction, tickStockChecks, reportedStock, stockResetTime, requestRemainingStock, recoverRemainingStockPrompts, stockBoardPanel,
+import { stockCommands, initStockboard, handleStockInteraction, tickStockChecks, reportedStock, stockResetTime, stockChecksEnabled, setStockChecksEnabled, requestRemainingStock, recoverRemainingStockPrompts, stockBoardPanel,
   sendTicketStockBoard, refreshTicketStockBoards, refreshStockBoards, removeLegacyTicketStockButtons } from './stockboard.js';
 import { getTicketLogChannels, tryClearTicketClaim } from './ticket-points.js';
 import { taxBoardCommand, forceTaxCommand, taxHistoryCommand, traderProfileCommand, taxRemindCommand,
@@ -20,7 +20,7 @@ const db = new DatabaseSync(fileURLToPath(new URL('./spawner-market.sqlite', imp
 const settingsBackupTopic = 'control-bot:spawner-settings:v1';
 const settingsStorage = new Map();
 const settingsWrites = new Map();
-const settingColumns = ['layout', 'manager_role', 'primary_role', 'trusted_role', 'blacklist_role',
+const settingColumns = ['layout', 'manager_role', 'primary_role', 'trusted_role', 'blacklist_role', 'stock_blacklist_role', 'stock_checks_enabled',
   'log_channel', 'price_log_channel', 'tax_proof_channel', 'trusted_channel', 'team_channel'];
 
 function spawnerSettingsSnapshot(guildId) {
@@ -235,6 +235,8 @@ for (const [table, column, definition] of [
   ['market_settings', 'manager_role', 'TEXT'], ['market_settings', 'primary_role', 'TEXT'],
   ['market_settings', 'trusted_role', 'TEXT'],
   ['market_settings', 'blacklist_role', 'TEXT'],
+  ['market_settings', 'stock_blacklist_role', 'TEXT'],
+  ['market_settings', 'stock_checks_enabled', 'INTEGER NOT NULL DEFAULT 1'],
   ['market_settings', 'price_log_channel', 'TEXT'],
   ['market_settings', 'trusted_channel', 'TEXT'], ['market_settings', 'team_channel', 'TEXT'],
   ['market_settings', 'tax_proof_channel', 'TEXT'],
@@ -455,7 +457,7 @@ function stockView(guild, key, page = 0) {
     button('market:stockpage:' + key + ':' + (page + 1), 'Next', ButtonStyle.Secondary, page === pages - 1)));
   return { flags: MessageFlags.IsComponentsV2, components: [panel], allowedMentions: noPings };
 }
-const spawnerRoles = guild => db.prepare('SELECT manager_role, primary_role, trusted_role, blacklist_role FROM market_settings WHERE guild_id = ?').get(guild) ?? {};
+const spawnerRoles = guild => db.prepare('SELECT manager_role, primary_role, trusted_role, blacklist_role, stock_blacklist_role FROM market_settings WHERE guild_id = ?').get(guild) ?? {};
 const hasRole = (member, role) => Boolean(role && member?.roles?.cache?.has(role));
 async function isSpawnerBlacklisted(i) {
   const role = i.guildId && spawnerRoles(i.guildId).blacklist_role;
@@ -881,8 +883,9 @@ export function marketPage(guild, page = 0, withChart = false) {
     button('market:page:indicator', `Page ${page + 1}/${pages}`, ButtonStyle.Secondary, true),
     button('market:page:' + (page + 1), 'Next', ButtonStyle.Secondary, page === pages - 1)));
   const nextReset = stockResetTime(db, guild);
-  panel.addTextDisplayComponents(new TextDisplayBuilder().setContent('-# Stock checks every 24h · ' +
-    (nextReset ? 'Next check <t:' + Math.floor(nextReset / 1000) + ':R>' : 'Next check not scheduled')));
+  panel.addTextDisplayComponents(new TextDisplayBuilder().setContent(stockChecksEnabled(db, guild)
+    ? '-# Stock checks every 24h · ' + (nextReset ? 'Next check <t:' + Math.floor(nextReset / 1000) + ':R>' : 'Next check not scheduled')
+    : '-# Automatic stock checks are off.'));
   return { flags: MessageFlags.IsComponentsV2, components: [panel], allowedMentions: noPings };
 }
 
@@ -1346,7 +1349,11 @@ function settingsPanel(guild, owner, page = 0, notice = '', admin = false) {
       button('spawner-settings:post:' + owner, 'Post spawner panel', ButtonStyle.Success),
       button('spawner-settings:hide:' + owner, 'Hide spawners', ButtonStyle.Secondary),
       button('spawner-settings:ticket-categories:' + owner, 'Ticket categories', ButtonStyle.Primary)));
-  if (admin) panel.addActionRowComponents(row(button('spawner-settings:roles:' + owner, 'Spawner roles', ButtonStyle.Primary)));
+  if (admin) panel
+    .addTextDisplayComponents(display('**Daily restock checks** · ' + (stockChecksEnabled(db, guild) ? 'On' : 'Off')))
+    .addActionRowComponents(row(button('spawner-settings:stock-toggle:' + owner,
+      stockChecksEnabled(db, guild) ? 'Turn daily checks off' : 'Turn daily checks on', ButtonStyle.Secondary),
+      button('spawner-settings:roles:' + owner, 'Spawner roles', ButtonStyle.Primary)));
   return { flags: MessageFlags.IsComponentsV2, components: [panel], allowedMentions: noPings };
 }
 
@@ -1436,6 +1443,12 @@ function roleSettings(guild, owner, notice = '') {
     .addActionRowComponents(row(new RoleSelectMenuBuilder().setCustomId('spawner-settings:blacklist-role:' + owner)
       .setPlaceholder('Choose spawner blacklist role').setMinValues(1).setMaxValues(1)))
     .addActionRowComponents(row(button('spawner-settings:clear-blacklist-role:' + owner, 'Clear blacklist role', ButtonStyle.Secondary, !roles.blacklist_role)))
+    .addSeparatorComponents(new SeparatorBuilder().setDivider(true).setSpacing(1))
+    .addTextDisplayComponents(new TextDisplayBuilder().setContent('**Restock Check Blacklist Role**\n' +
+      (roles.stock_blacklist_role ? '<@&' + roles.stock_blacklist_role + '>' : 'Not set') + '\n-# Members with this role will not receive stock check DMs.'))
+    .addActionRowComponents(row(new RoleSelectMenuBuilder().setCustomId('spawner-settings:stock-blacklist:' + owner)
+      .setPlaceholder('Choose restock check blacklist role').setMinValues(1).setMaxValues(1)))
+    .addActionRowComponents(row(button('spawner-settings:clear-stock-blacklist:' + owner, 'Clear restock blacklist', ButtonStyle.Secondary, !roles.stock_blacklist_role)))
     .addActionRowComponents(row(button('spawner-settings:back:' + owner, 'Back to settings')));
   return { flags: MessageFlags.IsComponentsV2, components: [panel], allowedMentions: noPings };
 }
@@ -1506,7 +1519,8 @@ async function handleSpawnerSettings(i) {
   if (!i.guildId || owner !== i.user.id || !canConfigureSpawner(i.member, i.guildId)) {
     await privateReply(i, { content: 'Only the authorized member who opened this panel can use it.' }); return true;
   }
-  const roleActions = ['roles', 'manager', 'primary', 'trusted-role', 'blacklist-role', 'clear-manager', 'clear-primary', 'clear-trusted-role', 'clear-blacklist-role'];
+  const roleActions = ['roles', 'manager', 'primary', 'trusted-role', 'blacklist-role', 'clear-manager', 'clear-primary', 'clear-trusted-role', 'clear-blacklist-role',
+    'stock-blacklist', 'clear-stock-blacklist', 'stock-toggle'];
   const teamActions = ['pending', 'trade', 'fulfill', 'cancel', 'back'];
   if ((roleActions.includes(action) && !admin) || (!manage && !teamActions.includes(action))) {
     await privateReply(i, { content: 'You do not have permission to change these spawner settings.' }); return true;
@@ -1517,7 +1531,7 @@ async function handleSpawnerSettings(i) {
     if (i.isModalSubmit() && !i.isFromMessage?.()) await privateReply(i, payload);
     else await updateMarket(i, payload);
     if (['manager', 'primary', 'trusted-role', 'blacklist-role', 'clear-manager', 'clear-primary',
-      'clear-trusted-role', 'clear-blacklist-role', 'log', 'price-log', 'tax-proof', 'layout'].includes(action)) {
+      'clear-trusted-role', 'clear-blacklist-role', 'stock-blacklist', 'clear-stock-blacklist', 'stock-toggle', 'log', 'price-log', 'tax-proof', 'layout'].includes(action)) {
       try { await backupSpawnerSettings(i.guild); }
       catch (error) {
         console.error('Could not back up spawner settings.', error.code ?? error.message);
@@ -1634,6 +1648,19 @@ async function handleSpawnerSettings(i) {
   if (action === 'page' && i.isButton()) { await update(main(Number(arg))); return true; }
   if (action === 'back' && i.isButton()) { await update(main()); return true; }
   if (action === 'roles' && i.isButton()) { await update(roleSettings(i.guildId, owner)); return true; }
+  if (action === 'stock-toggle' && i.isButton()) {
+    const enabled = !stockChecksEnabled(db, i.guildId);
+    setStockChecksEnabled(db, i.guildId, enabled);
+    await update(main(0, 'Daily stock checks turned ' + (enabled ? 'on' : 'off') + '.'));
+    void refreshMarketPanels(i.client, i.guildId); return true;
+  }
+  if ((action === 'stock-blacklist' && i.isRoleSelectMenu()) || (action === 'clear-stock-blacklist' && i.isButton())) {
+    const role = action === 'clear-stock-blacklist' ? null : i.values[0];
+    if (role === i.guildId) { await privateReply(i, { content: 'Choose a role other than @everyone.' }); return true; }
+    db.prepare('INSERT INTO market_settings (guild_id, stock_blacklist_role) VALUES (?, ?) ON CONFLICT(guild_id) DO UPDATE SET stock_blacklist_role = excluded.stock_blacklist_role')
+      .run(i.guildId, role);
+    await update(roleSettings(i.guildId, owner, 'Restock blacklist saved.')); return true;
+  }
   if ((['manager', 'primary', 'trusted-role', 'blacklist-role'].includes(action) && i.isRoleSelectMenu()) ||
       (['clear-manager', 'clear-primary', 'clear-trusted-role', 'clear-blacklist-role'].includes(action) && i.isButton())) {
     const column = action.includes('blacklist') ? 'blacklist_role' : action.includes('manager') ? 'manager_role' : action.includes('trusted') ? 'trusted_role' : 'primary_role';

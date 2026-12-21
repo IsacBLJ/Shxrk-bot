@@ -47,8 +47,16 @@ export function initStockboard(db) {
   }
 }
 const types = (db, guild) => db.prepare('SELECT key, name, hidden FROM spawners WHERE guild_id = ? ORDER BY rowid').all(guild);
-const roles = (db, guild) => db.prepare('SELECT primary_role, trusted_role FROM market_settings WHERE guild_id = ?').get(guild) ?? {};
+const roles = (db, guild) => db.prepare('SELECT primary_role, trusted_role, stock_blacklist_role, stock_checks_enabled FROM market_settings WHERE guild_id = ?').get(guild) ?? {};
+export const stockChecksEnabled = (db, guild) => roles(db, guild).stock_checks_enabled !== 0;
+export function setStockChecksEnabled(db, guild, enabled) {
+  db.prepare('INSERT INTO market_settings (guild_id, stock_checks_enabled) VALUES (?, ?) ON CONFLICT(guild_id) DO UPDATE SET stock_checks_enabled = excluded.stock_checks_enabled')
+    .run(guild, enabled ? 1 : 0);
+  if (enabled) db.prepare('INSERT INTO stock_schedule VALUES (?, ?) ON CONFLICT(guild_id) DO UPDATE SET next_at = excluded.next_at')
+    .run(guild, Date.now() + INTERVAL);
+}
 const eligible = (member, role) => Boolean(member && !member.user.bot &&
+  !(role.stock_blacklist_role && member.roles.cache.has(role.stock_blacklist_role)) &&
   ((role.primary_role && member.roles.cache.has(role.primary_role)) || (role.trusted_role && member.roles.cache.has(role.trusted_role))));
 const row = (...buttons) => new ActionRowBuilder().addComponents(buttons);
 const button = (id, label, style = ButtonStyle.Secondary) => new ButtonBuilder().setCustomId(id).setLabel(label).setStyle(style);
@@ -363,7 +371,7 @@ export async function startStockCheck(client, db, guildId, icon, onChange) {
 }
 export async function tickStockChecks(client, db, guild, icon, onChange) {
   const role = roles(db, guild);
-  if (!role.primary_role || !role.trusted_role) return;
+  if (role.stock_checks_enabled === 0 || !role.primary_role || !role.trusted_role) return;
   const schedule = db.prepare('SELECT next_at FROM stock_schedule WHERE guild_id = ?').get(guild);
   if (schedule && schedule.next_at > Date.now()) return;
   if (activeChecks.has(guild)) return;
