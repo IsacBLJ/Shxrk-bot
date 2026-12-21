@@ -6,7 +6,7 @@ import { formatActivityIdentity } from './activity-logs.js';
 import { afkCommand, handleAfkInteraction, handleAfkMessage, handleAfkVoice } from './afk.js';
 import { pollCommand, handlePollInteraction, restorePolls } from './polls.js';
 import { remindCommand, handleRemindInteraction, restoreReminders } from './reminders.js';
-import { stickmsgCommands, handleStickyActivity, handleStickyInteraction, handleStickyPrefix } from './stickmsg.js';
+import { stickmsgCommands, handleStickyActivity, handleStickyInteraction, handleStickyPrefix, routeStickyPanelInteraction } from './stickmsg.js';
 import { marketCommands, handleSpawnerInteraction, handleSpawnerMessage, restoreSpawnerMarket, restoreSpawnerSettings, recordSpawnerTicketResponse, getTrustedSpawnerTicketIds, getSpawnerTicketPanelSettings } from './spawner-market.js';
 import { logGuildMessageDelete, logGuildMessageEdit, logModerationAuditEntry, logModerationEvent, logReactionCleanup, logVoiceStateChange, rememberGuildMessage, seedRecentGuildMessages } from './moderation-logs.js';
 import { addReactionXpOnce, addVoiceTimeSeconds, awardXpWithCooldown, clearGuildActivityData, clearUserActivityData, countMessage, getActivityLeaderboardRows, getMessageCount, getMessageXp, getVoiceTimeSeconds, getXpRank, messageXpForContent, setMessageXp } from './message-counts.js';
@@ -815,6 +815,7 @@ client.on(Events.AutoModerationActionExecution, execution => {
 });
 
 client.on(Events.InteractionCreate, async (interaction) => {
+  interaction = routeStickyPanelInteraction(interaction);
   const startedAt = performance.now();
   try {
     const access = interaction.isChatInputCommand() ? commandAccess(interaction, interaction.commandName) : null;

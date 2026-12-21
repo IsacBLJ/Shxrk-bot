@@ -3,10 +3,17 @@ import { fileURLToPath } from 'node:url';
 import { AttachmentBuilder, EmbedBuilder, MessageFlags, SlashCommandBuilder } from 'discord.js';
 
 const db = new DatabaseSync(fileURLToPath(new URL('./stickmsg.sqlite', import.meta.url)));
+export const closeStickyStore = () => db.close();
 db.exec(`CREATE TABLE IF NOT EXISTS sticky_messages (
   channel_id TEXT PRIMARY KEY, guild_id TEXT NOT NULL, content TEXT NOT NULL,
   embeds TEXT NOT NULL, files TEXT NOT NULL, message_id TEXT
 )`);
+for (const [column, definition] of [
+  ['components', "TEXT NOT NULL DEFAULT '[]'"], ['components_v2', 'INTEGER NOT NULL DEFAULT 0'], ['source_id', 'TEXT'],
+]) {
+  if (!db.prepare('PRAGMA table_info(sticky_messages)').all().some(c => c.name === column))
+    db.exec('ALTER TABLE sticky_messages ADD COLUMN ' + column + ' ' + definition);
+}
 
 export const stickmsgCommands = [
   new SlashCommandBuilder().setName('stickmsg').setDescription('Keep a message at the bottom of this channel.')
@@ -24,9 +31,13 @@ function queue(id, work) {
 }
 
 function payload(row) {
+  const components = JSON.parse(row.components || '[]');
   return {
-    content: row.content || undefined,
-    embeds: JSON.parse(row.embeds).map(data => new EmbedBuilder(data)),
+    ...(row.components_v2 ? { flags: MessageFlags.IsComponentsV2 } : {
+      content: row.content || undefined,
+      embeds: JSON.parse(row.embeds).map(data => new EmbedBuilder(data)),
+    }),
+    ...(components.length ? { components } : {}),
     files: JSON.parse(row.files).map(file => new AttachmentBuilder(Buffer.from(file.data, 'base64'), { name: file.name })),
     allowedMentions: { parse: [], repliedUser: false },
   };
@@ -43,8 +54,17 @@ async function removePrevious(channel, id) {
 }
 
 async function repost(channel) {
-  const row = getSticky(channel.id);
+  let row = getSticky(channel.id);
   if (!row) return;
+  if (row.source_id) {
+    try {
+      const source = await channel.messages.fetch(row.source_id);
+      const parts = messageParts(source);
+      db.prepare('UPDATE sticky_messages SET content = ?, embeds = ?, components = ?, components_v2 = ? WHERE channel_id = ?')
+        .run(parts.content, JSON.stringify(parts.embeds), JSON.stringify(parts.components), parts.componentsV2, channel.id);
+      row = getSticky(channel.id);
+    } catch (error) { if (error.code !== 10008) console.warn('Could not refresh sticky panel source.', error.code ?? error.message); }
+  }
   await removePrevious(channel, row.message_id);
   db.prepare('UPDATE sticky_messages SET message_id = NULL WHERE channel_id = ?').run(channel.id);
   await sendSticky(channel, row);
@@ -73,9 +93,66 @@ export function handleStickyActivity(message) {
   timers.set(message.channelId, timer);
 }
 
+function messageParts(ref) {
+  const components = ref.components.map(c => c.toJSON());
+  const attachments = [...ref.attachments.values()];
+  const clean = value => {
+    if (Array.isArray(value)) return value.map(clean);
+    if (!value || typeof value !== 'object') return value;
+    return Object.fromEntries(Object.entries(value).filter(([key, child]) => !(key === 'id' && typeof child === 'number') &&
+      !['proxy_url', 'width', 'height', 'content_type'].includes(key))
+      .map(([key, child]) => {
+        if (key === 'url' && typeof child === 'string') {
+          const file = attachments.find(a => a.url === child || a.proxyURL === child);
+          if (file) return [key, 'attachment://' + file.name];
+        }
+        return [key, clean(child)];
+      }));
+  };
+  const embeds = ref.embeds.filter(e => e.data?.type === 'rich' || !e.data?.type).map(e => {
+    const { title, description, url, color, fields, footer, image, thumbnail, author, timestamp } = e.toJSON();
+    return { title, description, url, color, fields, footer, image, thumbnail, author, timestamp };
+  });
+  return { content: ref.content || '', embeds, components: clean(components),
+    componentsV2: Number(ref.flags?.has(MessageFlags.IsComponentsV2) ?? false) };
+}
+
+// Message-bound controls keep using the original panel's identity after a sticky repost.
+export function routeStickyPanelInteraction(interaction) {
+  if (!interaction.guildId || !interaction.channelId || !interaction.message?.id) return interaction;
+  const row = getSticky(interaction.channelId);
+  if (!row?.source_id || row.guild_id !== interaction.guildId || row.message_id !== interaction.message.id) return interaction;
+  const message = new Proxy(interaction.message, {
+    get(target, key) {
+      if (key === 'id') return row.source_id;
+      const value = Reflect.get(target, key, target);
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  });
+  return new Proxy(interaction, {
+    get(target, key) {
+      if (key === 'message') return message;
+      if (key === 'update') return async options => {
+        const result = await target.update(options);
+        try {
+          const source = await target.channel.messages.fetch(row.source_id);
+          await source.edit(options);
+        } catch (error) { console.warn('Could not sync sticky panel source.', error.code ?? error.message); }
+        return result;
+      };
+      const value = Reflect.get(target, key, target);
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  });
+}
+
 async function fromReply(message) {
   const ref = await message.fetchReference();
   if (ref.channelId !== message.channelId) throw new Error('Reply to a message in this channel.');
+  const parts = messageParts(ref);
+  const interactive = JSON.stringify(parts.components).includes('"custom_id"');
+  const own = ref.author.id === message.client.user.id;
+  if (interactive && !own) throw new Error('Interactive panels must be from this bot so their buttons can work.');
   const files = [];
   let total = 0;
   for (const attachment of ref.attachments.values()) {
@@ -86,12 +163,9 @@ async function fromReply(message) {
     const data = Buffer.from(await response.arrayBuffer());
     files.push({ name: attachment.name || 'attachment', data: data.toString('base64') });
   }
-  const embeds = ref.embeds.filter(e => e.data?.type === 'rich' || !e.data?.type).map(e => {
-    const { title, description, url, color, fields, footer, image, thumbnail, author, timestamp } = e.toJSON();
-    return { title, description, url, color, fields, footer, image, thumbnail, author, timestamp };
-  });
-  if (!ref.content && !files.length && !embeds.length) throw new Error('That message has no text, attachments, or embeds to copy.');
-  return { content: ref.content || '', embeds, files };
+  if (!parts.content && !files.length && !parts.embeds.length && !parts.components.length)
+    throw new Error('That message has no text, attachments, or panel to copy.');
+  return { ...parts, files, sourceId: own && interactive ? ref.id : null };
 }
 
 async function setSticky(channel, data) {
@@ -101,8 +175,10 @@ async function setSticky(channel, data) {
     const previous = getSticky(channel.id);
     if (previous) await removePrevious(channel, previous.message_id);
     db.prepare(`INSERT OR REPLACE INTO sticky_messages
-      (channel_id, guild_id, content, embeds, files, message_id) VALUES (?, ?, ?, ?, ?, NULL)`)
-      .run(channel.id, channel.guildId, data.content, JSON.stringify(data.embeds), JSON.stringify(data.files));
+      (channel_id, guild_id, content, embeds, files, message_id, components, components_v2, source_id)
+      VALUES (?, ?, ?, ?, ?, NULL, ?, ?, ?)`)
+      .run(channel.id, channel.guildId, data.content, JSON.stringify(data.embeds), JSON.stringify(data.files),
+        JSON.stringify(data.components ?? []), data.componentsV2 ?? 0, data.sourceId ?? null);
     await sendSticky(channel, getSticky(channel.id));
   });
 }
