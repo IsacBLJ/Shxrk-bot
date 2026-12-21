@@ -1,4 +1,4 @@
-import { ActionRowBuilder, ButtonBuilder, ButtonStyle, ContainerBuilder, EmbedBuilder, MessageFlags, PermissionFlagsBits, RoleSelectMenuBuilder, SectionBuilder, SlashCommandBuilder, StringSelectMenuBuilder, TextDisplayBuilder } from 'discord.js';
+import { ActionRowBuilder, ButtonBuilder, ButtonStyle, ContainerBuilder, EmbedBuilder, MessageFlags, ModalBuilder, PermissionFlagsBits, RoleSelectMenuBuilder, SectionBuilder, SlashCommandBuilder, StringSelectMenuBuilder, TextDisplayBuilder, TextInputBuilder, TextInputStyle } from 'discord.js';
 import { DatabaseSync } from 'node:sqlite';
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
@@ -271,6 +271,23 @@ function getPingRoleEmojiChoices(guild) {
     }));
   return [...unicode, ...custom];
 }
+const commonEmojiNames = ['announcement megaphone', 'gift present giveaway', 'money wings dollar', 'spider',
+  'target bullseye', 'star', 'bell notification', 'controller gaming', 'party celebration', 'chat message',
+  'music note', 'fire', 'check yes', 'heart love', 'glowing star'];
+
+export function searchPingRoleEmojis(guild, input) {
+  const query = input.trim();
+  if (!query) return [];
+  const custom = customEmojiPattern.exec(query);
+  const id = custom?.[1] ?? (/^\d{17,20}$/.test(query) ? query : null);
+  if (id) return getPingRoleEmojiChoices(guild).filter(choice => choice.value === 'c-' + id);
+  const term = query.replace(/^:+|:+$/g, '').toLowerCase();
+  return getPingRoleEmojiChoices(guild).filter(choice => {
+    const unicodeIndex = choice.value.startsWith('u-') ? Number(choice.value.slice(2)) : -1;
+    return choice.label.toLowerCase().includes(term) ||
+      (unicodeIndex >= 0 && commonEmojiNames[unicodeIndex]?.includes(term));
+  });
+}
 
 export function pingRoleSetupActionRows(ownerId, places, currentPage, pageCount) {
   const rows = places.map((place) => new ActionRowBuilder().addComponents(
@@ -348,8 +365,25 @@ function pingRoleEmojiPickerContainer(guild, ownerId, slot, page = 1) {
         .setLabel('›').setStyle(ButtonStyle.Secondary).setDisabled(currentPage >= pageCount),
       new ButtonBuilder().setCustomId(`pingrole-setup:back:${ownerId}:${Math.ceil(slot / configuredPlacesPerPage)}`)
         .setLabel('Back').setStyle(ButtonStyle.Secondary),
+      new ButtonBuilder().setCustomId(`pingrole-setup:emoji-search:${ownerId}:${slot}`)
+        .setLabel('Search').setStyle(ButtonStyle.Primary),
     ));
   return container;
+}
+
+function pingRoleEmojiSearchResults(guild, ownerId, slot, query) {
+  const matches = searchPingRoleEmojis(guild, query);
+  const panel = new ContainerBuilder().setAccentColor(0xd4af37)
+    .addTextDisplayComponents(new TextDisplayBuilder().setContent(
+      `## Emoji search · Place ${slot}\n${matches.length ? `${matches.length} match(es). Choose an emoji below.` : 'No matches. Try another name or paste the full emoji code.'}`));
+  if (matches.length) panel.addActionRowComponents(new ActionRowBuilder().addComponents(
+    new StringSelectMenuBuilder().setCustomId(`pingrole-setup:emoji-select:${ownerId}:${slot}:1`)
+      .setPlaceholder('Choose a matching emoji').addOptions(matches.slice(0, 25))));
+  panel.addActionRowComponents(new ActionRowBuilder().addComponents(
+    new ButtonBuilder().setCustomId(`pingrole-setup:emoji-search:${ownerId}:${slot}`).setLabel('Search again').setStyle(ButtonStyle.Primary),
+    new ButtonBuilder().setCustomId(`pingrole-setup:emoji-page:${ownerId}:${slot}:1`).setLabel('Browse').setStyle(ButtonStyle.Secondary),
+    new ButtonBuilder().setCustomId(`pingrole-setup:back:${ownerId}:${Math.ceil(slot / configuredPlacesPerPage)}`).setLabel('Back').setStyle(ButtonStyle.Secondary)));
+  return panel;
 }
 
 function pingRoleEmojiPreviewContainer(ownerId, slot, token, emoji) {
@@ -408,7 +442,7 @@ export async function handlePingRoleSetupInteraction(interaction) {
   }
   if (!interaction.customId?.startsWith('pingrole-setup:')) return false;
   if (!interaction.isButton() && !interaction.isRoleSelectMenu() &&
-      !interaction.isStringSelectMenu()) return false;
+      !interaction.isStringSelectMenu() && !interaction.isModalSubmit()) return false;
 
   const [, action, ownerId, slotText, extra] = interaction.customId.split(':');
   if (!interaction.guild || interaction.user.id !== ownerId) {
@@ -421,6 +455,25 @@ export async function handlePingRoleSetupInteraction(interaction) {
   }
 
   const slot = Number(slotText);
+  if (action === 'emoji-search' || action === 'emoji-search-save') {
+    if (!Number.isInteger(slot) || !getPingRolePlaces(interaction.guildId).some(place => place.slot === slot)) {
+      await interaction.reply({ content: 'That role place no longer exists.', flags: MessageFlags.Ephemeral }); return true;
+    }
+    if (action === 'emoji-search' && interaction.isButton()) {
+      await interaction.showModal(new ModalBuilder().setCustomId(`pingrole-setup:emoji-search-save:${ownerId}:${slot}`)
+        .setTitle('Search for an emoji').addComponents(new ActionRowBuilder().addComponents(
+          new TextInputBuilder().setCustomId('query').setLabel('Emoji name, code or ID')
+            .setStyle(TextInputStyle.Short).setRequired(true).setMaxLength(100)
+            .setPlaceholder('skeleton, :name:, or <:name:123...>'))));
+      return true;
+    }
+    if (action === 'emoji-search-save' && interaction.isModalSubmit()) {
+      const query = interaction.fields.getTextInputValue('query');
+      await interaction.update({ components: [pingRoleEmojiSearchResults(interaction.guild, ownerId, slot, query)],
+        allowedMentions: { parse: [] } });
+      return true;
+    }
+  }
   if (action === 'manager-clear' && interaction.isButton()) {
     pingRoleDatabase().prepare('DELETE FROM ping_role_manager_roles WHERE guild_id = ?').run(interaction.guildId);
     await interaction.update({ components: [pingRoleSetupContainer(interaction.guild, ownerId)], allowedMentions: { parse: [] } });
