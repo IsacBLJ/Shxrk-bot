@@ -6,6 +6,7 @@ import { postSpawnerPanelTemplate } from './spawner-market.js';
 import { postApplicationPanelToChannel } from './applications.js';
 import { serverInfoPanel } from './server-info.js';
 import { DatabaseSync } from 'node:sqlite';
+import { randomInt } from 'node:crypto';
 
 const GOLD = 0xd4af37;
 const noPings = { parse: [] };
@@ -20,6 +21,10 @@ function savedPanelsDb() {
     CREATE TABLE IF NOT EXISTS panel_overrides (
       guild_id TEXT NOT NULL, panel_id TEXT NOT NULL, title TEXT, body TEXT,
       PRIMARY KEY (guild_id, panel_id)
+    );
+    CREATE TABLE IF NOT EXISTS panel_number_ids (
+      guild_id TEXT NOT NULL, panel_id TEXT NOT NULL, number_id TEXT NOT NULL,
+      PRIMARY KEY (guild_id, panel_id), UNIQUE (guild_id, number_id)
     );
     CREATE TABLE IF NOT EXISTS panel_messages (
       guild_id TEXT NOT NULL, panel_id TEXT NOT NULL, channel_id TEXT NOT NULL, message_id TEXT NOT NULL,
@@ -86,6 +91,23 @@ export function panelIds(guild, query = '') {
 function validPanelId(guild, id) {
   if (id?.startsWith('builtin:')) return Object.hasOwn(templates, id.slice(8));
   return /^saved:\d+$/.test(id ?? '') && !!getSavedPanel(guild, Number(id.slice(6)));
+}
+function resolvePanelId(guild, id) {
+  if (!/^\d{16}$/.test(id ?? '')) return id;
+  return savedPanelsDb().prepare('SELECT panel_id FROM panel_number_ids WHERE guild_id = ? AND number_id = ?')
+    .get(guild, id)?.panel_id ?? null;
+}
+function numericPanelId(guild, id) {
+  const db = savedPanelsDb();
+  const existing = db.prepare('SELECT number_id FROM panel_number_ids WHERE guild_id = ? AND panel_id = ?').get(guild, id);
+  if (existing) return existing.number_id;
+  const insert = db.prepare('INSERT OR IGNORE INTO panel_number_ids (guild_id, panel_id, number_id) VALUES (?, ?, ?)');
+  for (;;) {
+    const number = String(randomInt(10000000, 100000000)) + String(randomInt(10000000, 100000000));
+    if (insert.run(guild, id, number).changes) return number;
+    const concurrent = db.prepare('SELECT number_id FROM panel_number_ids WHERE guild_id = ? AND panel_id = ?').get(guild, id);
+    if (concurrent) return concurrent.number_id;
+  }
 }
 function panelOverride(guild, id) {
   return savedPanelsDb().prepare('SELECT title, body FROM panel_overrides WHERE guild_id = ? AND panel_id = ?').get(guild, id);
@@ -357,12 +379,12 @@ export async function handlePanelManagement(i) {
   }
   if (!i.isChatInputCommand()) return false;
   if (i.commandName === 'idcheck') {
-    const id = i.options.getString('panel');
-    await i.reply({ content: validPanelId(i.guildId, id) ? 'Panel ID · `' + id + '`' : 'Select a valid panel.', flags: MessageFlags.Ephemeral });
+    const id = resolvePanelId(i.guildId, i.options.getString('panel'));
+    await i.reply({ content: validPanelId(i.guildId, id) ? 'Panel ID · `' + numericPanelId(i.guildId, id) + '`' : 'Select a valid panel.', flags: MessageFlags.Ephemeral });
     return true;
   }
   await i.deferReply({ flags: MessageFlags.Ephemeral });
-  const id = i.options.getString('id');
+  const id = resolvePanelId(i.guildId, i.options.getString('id')?.trim());
   const title = i.options.getString('title');
   const body = i.options.getString('text');
   if (!validPanelId(i.guildId, id) || (title == null && body == null)) {
@@ -536,7 +558,12 @@ export async function handlePanelAdd(i) {
   try {
     let title = i.options.getString('title')?.trim() || null;
     let text = i.options.getString('text')?.trim() || null;
-    const selection = i.options.getString('template');
+    let selection = i.options.getString('template');
+    if (/^\d{16}$/.test(selection ?? '')) {
+      selection = resolvePanelId(i.guildId, selection);
+      if (!selection) throw new Error('Choose a valid panel ID.');
+      if (selection.startsWith('builtin:')) selection = selection.slice(8);
+    }
     const link = i.options.getString('source');
     const saved = /^saved:\d+$/.test(selection ?? '') ? getSavedPanel(i.guildId, Number(selection.slice(6))) : null;
     if (selection?.startsWith('saved:') && !saved) throw new Error('Choose a saved panel from this server.');
