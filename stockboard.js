@@ -5,6 +5,7 @@ import { ActionRowBuilder, ButtonBuilder, ButtonStyle, ContainerBuilder, Message
 const INTERVAL = 24 * 60 * 60 * 1000;
 const noPings = { parse: [] };
 const testDrafts = new Map();
+const stockPromptSends = new Set();
 export const stockCommands = [
   new SlashCommandBuilder().setName('stockboard').setDescription('Post the Spawner Team stock board.'),
   new SlashCommandBuilder().setName('stockcheck').setDescription('Send a stock check to the Spawner Team and Trusted members now.'),
@@ -85,20 +86,39 @@ function remainingPrompt(guild, trade, name) {
 }
 export async function requestRemainingStock(client, db, guildId, trade, user, key) {
   if (!user) return false;
-  const guild = await client.guilds.fetch(guildId);
-  const member = await guild.members.fetch(user).catch(() => null);
   const type = types(db, guildId).find(t => t.key === key);
-  if (!type || member?.id !== user || !eligible(member, roles(db, guildId))) return false;
-  const result = db.prepare("INSERT OR IGNORE INTO stock_trade_prompts VALUES (?, ?, ?, ?, 'pending', ?)").run(guildId, trade, user, key, Date.now());
-  if (!result.changes) return false;
-  try { await member.send(remainingPrompt(guildId, trade, type.name)); }
-  catch { console.warn('Remaining stock DM could not be delivered for trade', trade); }
-  return true;
+  if (!type) return false;
+  db.prepare("INSERT OR IGNORE INTO stock_trade_prompts VALUES (?, ?, ?, ?, 'pending', ?)").run(guildId, trade, user, key, Date.now());
+  const prompt = db.prepare('SELECT * FROM stock_trade_prompts WHERE guild_id = ? AND trade_id = ?').get(guildId, trade);
+  const lock = guildId + ':' + trade;
+  if (prompt?.status !== 'pending' || prompt.user_id !== user || stockPromptSends.has(lock)) return false;
+  stockPromptSends.add(lock);
+  try {
+    const guild = await client.guilds.fetch(guildId);
+    const member = await guild.members.fetch(user);
+    if (member?.id !== user || !eligible(member, roles(db, guildId))) return false;
+    await member.send(remainingPrompt(guildId, trade, type.name));
+    db.prepare("UPDATE stock_trade_prompts SET status = 'sent' WHERE guild_id = ? AND trade_id = ? AND status = 'pending'").run(guildId, trade);
+    return true;
+  } catch (error) {
+    console.warn('Remaining stock DM could not be delivered for trade', trade, error.code ?? error.message);
+    return false;
+  } finally { stockPromptSends.delete(lock); }
+}
+
+export async function recoverRemainingStockPrompts(client, db, guildId) {
+  const exists = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'market_order_posts'").get();
+  if (!exists) return;
+  const trades = db.prepare(`SELECT id, key, COALESCE(trade_staff_id, claimed_by) AS staff
+    FROM market_order_posts WHERE guild_id = ? AND kind IN ('team', 'trusted') AND status = 'fulfilled'
+    AND closed_at >= ? AND COALESCE(trade_staff_id, claimed_by) IS NOT NULL
+    AND COALESCE(trade_staff_id, claimed_by) != user_id`).all(guildId, Date.now() - 86400000);
+  for (const trade of trades) await requestRemainingStock(client, db, guildId, trade.id, trade.staff, trade.key);
 }
 async function handleRemainingStock(i, db, icon, onChange) {
   const [, action, guildId, rawTrade] = i.customId.split(':');
   const trade = Number(rawTrade);
-  const prompt = db.prepare("SELECT * FROM stock_trade_prompts WHERE guild_id = ? AND trade_id = ? AND status = 'pending'").get(guildId, trade);
+  const prompt = db.prepare("SELECT * FROM stock_trade_prompts WHERE guild_id = ? AND trade_id = ? AND status IN ('pending', 'sent')").get(guildId, trade);
   if (!prompt || prompt.user_id !== i.user.id) { await reply(i, 'This stock update is unavailable.'); return true; }
   let member;
   try { member = await (await i.client.guilds.fetch(guildId)).members.fetch(i.user.id); } catch {}
@@ -123,7 +143,7 @@ async function handleRemainingStock(i, db, icon, onChange) {
     }
     db.exec('BEGIN IMMEDIATE');
     try {
-      const changed = db.prepare("UPDATE stock_trade_prompts SET status = 'saved' WHERE guild_id = ? AND trade_id = ? AND status = 'pending'").run(guildId, trade);
+      const changed = db.prepare("UPDATE stock_trade_prompts SET status = 'saved' WHERE guild_id = ? AND trade_id = ? AND status IN ('pending', 'sent')").run(guildId, trade);
       if (!changed.changes) { db.exec('ROLLBACK'); await reply(i, 'This stock update was already saved.'); return true; }
       saveMemberStock(db, guildId, i.user.id, prompt.key, Number(raw));
       db.exec('COMMIT');

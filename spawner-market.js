@@ -6,7 +6,7 @@ import { hasBotAdminRole } from './admin-role.js';
 import { chartRanges } from './spawner-price-chart.js';
 import { observedPrices, renderSpawnerLineChart } from './spawner-line-chart.js';
 import { spawnerGuideCommand, handleSpawnerGuide } from './spawner-guide.js';
-import { stockCommands, initStockboard, handleStockInteraction, tickStockChecks, reportedStock, stockResetTime, requestRemainingStock, stockBoardPanel,
+import { stockCommands, initStockboard, handleStockInteraction, tickStockChecks, reportedStock, stockResetTime, requestRemainingStock, recoverRemainingStockPrompts, stockBoardPanel,
   sendTicketStockBoard, refreshTicketStockBoards, refreshStockBoards, removeLegacyTicketStockButtons } from './stockboard.js';
 import { getTicketLogChannels, tryClearTicketClaim } from './ticket-points.js';
 import { taxBoardCommand, forceTaxCommand, taxHistoryCommand, traderProfileCommand, taxRemindCommand,
@@ -3005,6 +3005,8 @@ export function restoreSpawnerMarket(client, guild) {
   void refreshStockEditorPanels(client, guild, true).catch(error => console.warn('Could not restore stock panels.', error.code ?? error.message));
   void refreshMarketPanels(client, guild);
   void refreshStockBoards(client, db, guild, spawnerIcon);
+  void recoverRemainingStockPrompts(client, db, guild).catch(error =>
+    console.warn('Could not recover remaining-stock prompts.', error.code ?? error.message));
   void refreshTaxBoards(client, db, guild);
   void refreshTradeChecklists(client, guild).then(count => {
     if (count) console.log(`Refreshed ${count} trade checklist(s).`);
@@ -3034,6 +3036,7 @@ export function restoreSpawnerMarket(client, guild) {
     if (refresh) await refreshMarketPanels(client, guild);
     if (Date.now() - lastTaxRefresh >= 300000) {
       await refreshTaxBoards(client, db, guild);
+      await recoverRemainingStockPrompts(client, db, guild);
       lastTaxRefresh = Date.now();
     }
     db.prepare('DELETE FROM market_drafts WHERE expires <= ?').run(Date.now());

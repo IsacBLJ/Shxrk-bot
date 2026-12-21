@@ -18,13 +18,20 @@ const tables = {
   'panel-brand': ['cleaned_guilds','red_panels_v1','gold_panels_v1','ticket_centers_v2'],
   'ping-roles': ['ping_role_places','ping_role_latest_panels','ping_role_manager_roles'],
   'server-automod': ['automod_settings','automod_rules'],
-  'spawner-market': ['market_settings','spawner_ticket_categories','market_panels','spawner_stock_editor_channels','spawner_stock_editor_messages','spawners','spawner_staff_igns','stock_inventory','stock_rounds','stock_schedule','stock_boards','stock_ticket_boards','stock_trade_prompts','spawner_tax_boards','spawner_tax_entries','spawner_tax_proofs','spawner_tax_adjustments'],
+  'spawner-market': ['market_settings','spawner_ticket_categories','market_panels','spawner_stock_editor_channels','spawner_stock_editor_messages','spawners','spawner_staff_igns','stock_inventory','stock_rounds','stock_schedule','stock_boards','stock_ticket_boards','stock_trade_prompts','spawner_tax_boards','spawner_tax_entries','spawner_tax_proofs','spawner_tax_adjustments',
+    'market_orders','market_offers','quick_fulfillment','market_order_posts','spawner_ticket_price_offers',
+    'spawner_ticket_activity','spawner_ticket_links','spawner_trade_ratings','spawner_price_audit','spawner_prices','spawner_chart_samples'],
   stickmsg: ['sticky_messages'],
   'staff-strikes': ['staff_settings','staff_log_channels','staff_log_disabled'],
   'ticket-points': ['ticket_settings','ticket_lock_settings','ticket_staff_roles','ticket_primary_staff_roles','ticket_staff_role_slots','ticket_primary_high_staff_roles','ticket_log_channels','ticket_destination_categories','ticket_support_reason_settings'],
   'welcome-goodbye': ['welcome_goodbye_channels'],
 };
 const topic = 'control-bot:configuration-backup:v1';
+// Completed trades and their history are durable records. Keep newer local rows on restore.
+const marketHistory = new Set(['market_orders','market_offers','quick_fulfillment','market_order_posts',
+  'spawner_ticket_price_offers','spawner_ticket_activity','spawner_ticket_links','spawner_trade_ratings',
+  'spawner_price_audit','spawner_prices','spawner_chart_samples','stock_trade_prompts','spawner_tax_entries',
+  'spawner_tax_proofs','spawner_tax_adjustments']);
 const marker = 'Bot configuration backup v1';
 const connections = new Map();
 const states = new Map();
@@ -112,8 +119,9 @@ export function restoreConfigurationSnapshot(guildId, snapshot) {
         if (!schema(db, table)) db.exec(entry.sql);
         const existing = schema(db, table);
         const columns = entry.columns.filter(c => existing.columns.includes(c));
-        db.prepare('DELETE FROM "' + table + '" WHERE guild_id=?').run(guildId);
-        const insert = db.prepare('INSERT INTO "' + table + '" (' + columns.map(c => '"' + c + '"').join(',') + ') VALUES (' + columns.map(() => '?').join(',') + ')');
+        const merge = name === 'spawner-market' && marketHistory.has(table);
+        if (!merge) db.prepare('DELETE FROM "' + table + '" WHERE guild_id=?').run(guildId);
+        const insert = db.prepare('INSERT ' + (merge ? 'OR IGNORE ' : '') + 'INTO "' + table + '" (' + columns.map(c => '"' + c + '"').join(',') + ') VALUES (' + columns.map(() => '?').join(',') + ')');
         for (const row of entry.rows) insert.run(...columns.map(c => row[c] ?? null));
       }
       if (name === 'panel-add' && snapshot.assets) {

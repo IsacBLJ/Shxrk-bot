@@ -5,6 +5,7 @@ import {
 import { randomUUID } from 'node:crypto';
 
 const reminderPreviews = new Map();
+const boardRefreshes = new Map();
 
 export const taxBoardCommand = new SlashCommandBuilder().setName('taxboard')
   .setDescription('Post the Spawner Team tax board in this channel.');
@@ -219,6 +220,13 @@ export function taxBoardPanel(db, guild, requested = 0) {
 }
 
 export async function refreshTaxBoards(client, db, guild) {
+  const previous = boardRefreshes.get(guild) ?? Promise.resolve();
+  const refresh = previous.catch(() => {}).then(() => refreshTaxBoardsNow(client, db, guild));
+  boardRefreshes.set(guild, refresh);
+  try { await refresh; } finally { if (boardRefreshes.get(guild) === refresh) boardRefreshes.delete(guild); }
+}
+
+async function refreshTaxBoardsNow(client, db, guild) {
   // Reconcile completed trades before rendering, including trades completed before a restart.
   recoverSpawnerTax(db, guild);
   await clearResolvedTaxProofs(client, db, guild);
