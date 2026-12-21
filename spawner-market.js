@@ -7,7 +7,7 @@ import { chartRanges } from './spawner-price-chart.js';
 import { observedPrices, renderSpawnerLineChart } from './spawner-line-chart.js';
 import { spawnerGuideCommand, handleSpawnerGuide } from './spawner-guide.js';
 import { stockCommands, initStockboard, handleStockInteraction, tickStockChecks, reportedStock, stockResetTime, requestRemainingStock, stockBoardPanel,
-  sendTicketStockBoard, refreshTicketStockBoards, refreshStockBoards } from './stockboard.js';
+  sendTicketStockBoard, refreshTicketStockBoards, refreshStockBoards, removeLegacyTicketStockButtons } from './stockboard.js';
 import { getTicketLogChannels, tryClearTicketClaim } from './ticket-points.js';
 import { taxBoardCommand, forceTaxCommand, taxHistoryCommand, traderProfileCommand, taxRemindCommand,
   initSpawnerTax, handleSpawnerTaxInteraction, recordSpawnerTax, refreshTaxBoards } from './spawner-tax.js';
@@ -17,6 +17,76 @@ import { ActionRowBuilder, AttachmentBuilder, ButtonBuilder, ButtonStyle, Channe
   MessageFlags, ModalBuilder, SlashCommandBuilder, StringSelectMenuBuilder, TextInputBuilder, TextInputStyle } from 'discord.js';
 
 const db = new DatabaseSync(fileURLToPath(new URL('./spawner-market.sqlite', import.meta.url)));
+const settingsBackupTopic = 'control-bot:spawner-settings:v1';
+const settingsStorage = new Map();
+const settingsWrites = new Map();
+const settingColumns = ['layout', 'manager_role', 'primary_role', 'trusted_role', 'blacklist_role',
+  'log_channel', 'price_log_channel', 'tax_proof_channel', 'trusted_channel', 'team_channel'];
+
+function spawnerSettingsSnapshot(guildId) {
+  const settings = db.prepare('SELECT * FROM market_settings WHERE guild_id = ?').get(guildId);
+  return { version: 1, guildId, settings: settings ?? null,
+    categories: db.prepare('SELECT kind, side, category_id FROM spawner_ticket_categories WHERE guild_id = ?').all(guildId) };
+}
+
+export function restoreSpawnerSettingsSnapshot(guildId, snapshot) {
+  if (snapshot?.version !== 1 || snapshot.guildId !== guildId || !Array.isArray(snapshot.categories)) return false;
+  transaction(() => {
+    if (snapshot.settings) {
+      const columns = settingColumns.filter(c => Object.hasOwn(snapshot.settings, c));
+      if (columns.length) db.prepare('INSERT INTO market_settings (guild_id, ' + columns.join(', ') +
+        ') VALUES (?, ' + columns.map(() => '?').join(', ') + ') ON CONFLICT(guild_id) DO UPDATE SET ' +
+        columns.map(c => c + ' = excluded.' + c).join(', '))
+        .run(guildId, ...columns.map(c => snapshot.settings[c]));
+    }
+    db.prepare('DELETE FROM spawner_ticket_categories WHERE guild_id = ?').run(guildId);
+    const insert = db.prepare('INSERT INTO spawner_ticket_categories (guild_id, kind, side, category_id) VALUES (?, ?, ?, ?)');
+    for (const c of snapshot.categories) {
+      if (['trusted', 'team'].includes(c.kind) && ['buy', 'sell'].includes(c.side) && /^\d{17,20}$/.test(c.category_id))
+        insert.run(guildId, c.kind, c.side, c.category_id);
+    }
+  });
+  return true;
+}
+
+async function openSpawnerSettingsStorage(guild, create = false) {
+  if (settingsStorage.has(guild.id)) return settingsStorage.get(guild.id);
+  const channels = await guild.channels.fetch();
+  let channel = channels.find(c => c?.type === ChannelType.GuildText && c.topic === settingsBackupTopic);
+  if (!channel && create) channel = await guild.channels.create({
+    name: 'bot-spawner-settings', type: ChannelType.GuildText, topic: settingsBackupTopic,
+    permissionOverwrites: [
+      { id: guild.id, deny: ['ViewChannel'] },
+      { id: guild.client.user.id, allow: ['ViewChannel', 'SendMessages', 'ReadMessageHistory'] },
+      { id: guild.ownerId, allow: ['ViewChannel', 'ReadMessageHistory'] },
+    ],
+  });
+  if (!channel) return null;
+  const messages = await channel.messages.fetch({ limit: 100 });
+  const message = messages.find(m => m.author.id === guild.client.user.id && m.content.startsWith('spawner-settings:v1\n'));
+  if (message) restoreSpawnerSettingsSnapshot(guild.id, JSON.parse(message.content.slice('spawner-settings:v1\n'.length)));
+  const storage = { channel, message: message ?? null };
+  settingsStorage.set(guild.id, storage);
+  return storage;
+}
+
+export async function restoreSpawnerSettings(client, guildId) {
+  const guild = await client.guilds.fetch(guildId);
+  return openSpawnerSettingsStorage(guild);
+}
+
+async function backupSpawnerSettings(guild) {
+  const previous = settingsWrites.get(guild.id) ?? Promise.resolve();
+  const write = previous.catch(() => {}).then(async () => {
+    const storage = await openSpawnerSettingsStorage(guild, true);
+    const content = 'spawner-settings:v1\n' + JSON.stringify(spawnerSettingsSnapshot(guild.id));
+    storage.message = storage.message
+      ? await storage.message.edit({ content, allowedMentions: { parse: [] } })
+      : await storage.channel.send({ content, allowedMentions: { parse: [] } });
+  });
+  settingsWrites.set(guild.id, write);
+  try { await write; } finally { if (settingsWrites.get(guild.id) === write) settingsWrites.delete(guild.id); }
+}
 const spawnerLogColumns = { trade: 'log_channel', price: 'price_log_channel', tax: 'tax_proof_channel' };
 export function getSpawnerLogChannel(guildId, kind) {
   const column = spawnerLogColumns[kind];
@@ -1315,7 +1385,7 @@ function orderChannelSettings(guild, owner, notice = '') {
   return { flags: MessageFlags.IsComponentsV2, components: [panel], allowedMentions: noPings };
 }
 
-function ticketCategoryId(guild, kind, side) {
+export function ticketCategoryId(guild, kind, side) {
   return db.prepare('SELECT category_id FROM spawner_ticket_categories WHERE guild_id = ? AND kind = ? AND side = ?')
     .get(guild, kind, side)?.category_id ?? null;
 }
@@ -1446,6 +1516,14 @@ async function handleSpawnerSettings(i) {
   const update = async payload => {
     if (i.isModalSubmit() && !i.isFromMessage?.()) await privateReply(i, payload);
     else await updateMarket(i, payload);
+    if (['manager', 'primary', 'trusted-role', 'blacklist-role', 'clear-manager', 'clear-primary',
+      'clear-trusted-role', 'clear-blacklist-role', 'log', 'price-log', 'tax-proof', 'layout'].includes(action)) {
+      try { await backupSpawnerSettings(i.guild); }
+      catch (error) {
+        console.error('Could not back up spawner settings.', error.code ?? error.message);
+        await i.followUp({ content: 'Settings were saved locally but could not be backed up. Check Manage Channels and the bot-spawner-settings channel.', flags: MessageFlags.Ephemeral });
+      }
+    }
   };
   if (action === 'add' && i.isButton()) { await i.showModal(settingsModal(owner)); return true; }
   if (action === 'minimums' && i.isButton()) { await update(minimumSettings(i.guildId, owner)); return true; }
@@ -1520,14 +1598,28 @@ async function handleSpawnerSettings(i) {
   if (action === 'ticket-category' && i.isChannelSelectMenu()) {
     const [, , , kind, side] = i.customId.split(':');
     if (!['trusted', 'team'].includes(kind) || !['buy', 'sell'].includes(side)) return false;
+    await i.deferUpdate();
     const category = await i.guild.channels.fetch(i.values[0]).catch(() => null);
     if (!category || category.guildId !== i.guildId || category.type !== ChannelType.GuildCategory) {
-      await privateReply(i, { content: 'Choose a category in this server.' }); return true;
+      await i.followUp({ content: 'Choose a category in this server.', flags: MessageFlags.Ephemeral }); return true;
+    }
+    try { await openSpawnerSettingsStorage(i.guild, true); }
+    catch (error) {
+      console.error('Could not open spawner settings backup.', error.code ?? error.message);
+      await i.followUp({ content: 'Could not save. Give the bot Manage Channels and access to bot-spawner-settings.', flags: MessageFlags.Ephemeral });
+      return true;
     }
     db.prepare(`INSERT INTO spawner_ticket_categories (guild_id, kind, side, category_id) VALUES (?, ?, ?, ?)
       ON CONFLICT(guild_id, kind, side) DO UPDATE SET category_id = excluded.category_id`)
       .run(i.guildId, kind, side, category.id);
-    await update(ticketCategorySettings(i.guildId, owner, 'Ticket category saved.')); return true;
+    try {
+      await backupSpawnerSettings(i.guild);
+      await i.editReply(ticketCategorySettings(i.guildId, owner, 'Ticket category saved and backed up.'));
+    } catch (error) {
+      console.error('Could not back up spawner categories.', error.code ?? error.message);
+      await i.editReply(ticketCategorySettings(i.guildId, owner, 'Saved locally, but the backup failed. Check bot permissions.'));
+    }
+    return true;
   }
   if (action === 'order-channel' && i.isChannelSelectMenu() && ['trusted', 'team'].includes(arg)) {
     const channel = await i.guild.channels.fetch(i.values[0]).catch(() => null);
@@ -2889,6 +2981,8 @@ async function migrateSpawnerTeamTickets(client, guildId) {
 
 export function restoreSpawnerMarket(client, guild) {
   seed(guild);
+  void removeLegacyTicketStockButtons(client, guild).catch(error =>
+    console.warn('Could not update old ticket stock controls.', error.code ?? error.message));
   void refreshStockEditorPanels(client, guild, true).catch(error => console.warn('Could not restore stock panels.', error.code ?? error.message));
   void refreshMarketPanels(client, guild);
   void refreshStockBoards(client, db, guild, spawnerIcon);

@@ -229,8 +229,6 @@ export function ticketStockPanel(db, guild, key, icon = () => '📦', page = 0) 
     (lines.length ? lines.join('\n') : 'No stock has been reported for this spawner.') +
     (pages > 1 ? '\n-# Page ' + (current + 1) + '/' + pages : '');
   const panel = new ContainerBuilder().setAccentColor(0xd4af37).addTextDisplayComponents(new TextDisplayBuilder().setContent(content));
-  if (type && !type.hidden) panel.addActionRowComponents(row(
-    button('stock:own:' + guild + ':' + key, 'Your Stock', ButtonStyle.Success)));
   if (pages > 1) panel.addActionRowComponents(row(
     button('stock:ticketpage:' + guild + ':' + key + ':' + (current - 1), 'Previous').setDisabled(current === 0),
     button('stock:ticketpage:' + guild + ':' + key + ':' + (current + 1), 'Next').setDisabled(current === pages - 1)));
@@ -239,6 +237,39 @@ export function ticketStockPanel(db, guild, key, icon = () => '📦', page = 0) 
 export async function sendTicketStockBoard(db, guild, channel, key, icon) {
   const message = await channel.send(ticketStockPanel(db, guild, key, icon));
   db.prepare('INSERT OR REPLACE INTO stock_ticket_boards VALUES (?, ?, ?, ?, ?)').run(guild, channel.id, message.id, key, 0);
+}
+// Remove the old ticket-only control even if the local board index was lost on a redeploy.
+export async function removeLegacyTicketStockButtons(client, guildId) {
+  const guild = await client.guilds.fetch(guildId);
+  const channels = await guild.channels.fetch();
+  const tickets = [...channels.values()].filter(c => c?.type === 0 &&
+    c.topic?.startsWith('control-ticket:v1;') && /(?:^|;)type=spawner(?:;|$)/.test(c.topic));
+  for (let n = 0; n < tickets.length; n += 3) {
+    await Promise.all(tickets.slice(n, n + 3).map(async channel => {
+      try {
+        const messages = await channel.messages.fetch({ limit: 50 });
+        for (const message of messages.values()) {
+          if (message.author.id !== client.user.id || !message.flags.has(MessageFlags.IsComponentsV2)) continue;
+          const components = JSON.parse(JSON.stringify(message.components));
+          let changed = false;
+          function removeButtons(items) {
+            return items.flatMap(item => {
+              if (item.type === 2 && item.custom_id?.startsWith('stock:own:' + guildId + ':')) {
+                changed = true; return [];
+              }
+              if (item.components) {
+                item.components = removeButtons(item.components);
+                if (item.type === 1 && !item.components.length) return [];
+              }
+              return [item];
+            });
+          }
+          const cleaned = removeButtons(components);
+          if (changed) await message.edit({ components: cleaned, flags: MessageFlags.IsComponentsV2, allowedMentions: noPings });
+        }
+      } catch (error) { console.warn('Could not remove an old ticket stock button.', error.code ?? error.message); }
+    }));
+  }
 }
 export async function refreshTicketStockBoards(client, db, guild, icon) {
   for (const board of db.prepare('SELECT * FROM stock_ticket_boards WHERE guild_id = ?').all(guild)) {

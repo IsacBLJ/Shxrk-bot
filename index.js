@@ -6,7 +6,7 @@ import { afkCommand, handleAfkInteraction, handleAfkMessage, handleAfkVoice } fr
 import { pollCommand, handlePollInteraction, restorePolls } from './polls.js';
 import { remindCommand, handleRemindInteraction, restoreReminders } from './reminders.js';
 import { stickmsgCommands, handleStickyActivity, handleStickyInteraction, handleStickyPrefix } from './stickmsg.js';
-import { marketCommands, handleSpawnerInteraction, handleSpawnerMessage, restoreSpawnerMarket, recordSpawnerTicketResponse, getTrustedSpawnerTicketIds, getSpawnerTicketPanelSettings } from './spawner-market.js';
+import { marketCommands, handleSpawnerInteraction, handleSpawnerMessage, restoreSpawnerMarket, restoreSpawnerSettings, recordSpawnerTicketResponse, getTrustedSpawnerTicketIds, getSpawnerTicketPanelSettings } from './spawner-market.js';
 import { logGuildMessageDelete, logGuildMessageEdit, logModerationAuditEntry, logModerationEvent, logReactionCleanup, logVoiceStateChange, rememberGuildMessage, seedRecentGuildMessages } from './moderation-logs.js';
 import { addReactionXpOnce, addVoiceTimeSeconds, awardXpWithCooldown, clearGuildActivityData, clearUserActivityData, countMessage, getActivityLeaderboardRows, getMessageCount, getMessageXp, getVoiceTimeSeconds, getXpRank, messageXpForContent, setMessageXp } from './message-counts.js';
 import { awardActivityRoles, clearActivityRoleReward, getActivityChannels, getActivityProgress, getActivityRoleLevels, getActivityRoleRewards, getActivityVoiceChannels, getActivityXpBlacklist, getModerationLogChannel, getNextActivityRole, getXpForActivityLevel, isActivityVoiceChannelEnabled, isActivityXpBlacklisted, setActivityChannel, setActivityRoleReward, setActivityVoiceChannels, setActivityXpBlacklist, setModerationLogChannel } from './activity-roles.js';
@@ -695,6 +695,8 @@ client.once(Events.ClientReady, async (readyClient) => {
       return 0;
     });
   try {
+    await restoreSpawnerSettings(readyClient, serverId).catch(error =>
+      console.error('Could not restore spawner settings backup.', error.code ?? error.message));
     restoreSpawnerMarket(readyClient, serverId);
     console.log(`Restored ${restorePolls(readyClient)} polls and ${restoreReminders(readyClient)} reminders.`);
     const restoredGiveaways = restoreGiveawayTimers(readyClient);

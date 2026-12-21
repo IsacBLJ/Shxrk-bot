@@ -959,6 +959,8 @@ export async function createSpawnerOrderTicket(guild, { customerId, staffId, sup
   const role = guild.roles.cache.get(supportRoleId) ?? await guild.roles.fetch(supportRoleId).catch(() => null);
   if (!role || role.id === guild.id) throw new Error('Set a valid Primary Spawner Team Role in /configurespawner.');
   const parent = await fetchTicketCategory(guild, parentId);
+  if (!parent || parent.type !== ChannelType.GuildCategory || parent.guildId !== guild.id)
+    throw new Error('Set a valid ticket category for this route in /configurespawner → Ticket categories.');
   const access = [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.ReadMessageHistory,
     PermissionFlagsBits.AttachFiles, PermissionFlagsBits.EmbedLinks];
   const overwrites = new Map([
@@ -973,7 +975,7 @@ export async function createSpawnerOrderTicket(guild, { customerId, staffId, sup
   const channel = await guild.channels.create({
     name: spawnerTicketChannelName(key, quantity),
     type: ChannelType.GuildText,
-    ...(parent?.type === ChannelType.GuildCategory ? { parent: parent.id } : {}),
+    parent: parent.id,
     topic: `${ticketMarker};owner=${customerId};support=${supportRoleId};type=spawner;spawner=${key};order=${orderId}`,
     permissionOverwrites: [...overwrites.values()],
     reason: `Spawner ticket #${orderId} opened`,
