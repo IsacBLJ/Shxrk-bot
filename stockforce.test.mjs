@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
-import { initStockboard, saveMemberStock, forceStockTotal, removeStockTotal, reportedStock } from './stockboard.js';
+import { initStockboard, saveMemberStock, forceStockTotal, removeStockTotal, reportedStock, currentStockCheck } from './stockboard.js';
 
 test('forcing totals preserves member reports and tracks subsequent updates', () => {
   const db = new DatabaseSync(':memory:');
@@ -20,6 +20,22 @@ test('forcing totals preserves member reports and tracks subsequent updates', ()
     saveMemberStock(db, 'guild', 'a', 'skeleton', 5);
     assert.equal(reportedStock(db, 'guild').get('skeleton'), 5);
     assert.throws(() => forceStockTotal(db, 'guild', 'skeleton', -1, 'admin'));
+  } finally { db.close(); }
+});
+
+test('targeted checks do not invalidate other members’ checks', () => {
+  const db = new DatabaseSync(':memory:');
+  try {
+    initStockboard(db);
+    const insert = db.prepare('INSERT INTO stock_rounds (guild_id, started) VALUES (?, ?)');
+    const daily = Number(insert.run('guild', 1).lastInsertRowid);
+    const targeted = Number(insert.run('guild', 2).lastInsertRowid);
+    db.prepare('INSERT INTO stock_target_checks VALUES (?, ?)').run(targeted, 'a');
+    assert.equal(currentStockCheck(db, 'guild', 'a').id, targeted);
+    assert.equal(currentStockCheck(db, 'guild', 'b').id, daily);
+    const nextDaily = Number(insert.run('guild', 3).lastInsertRowid);
+    assert.equal(currentStockCheck(db, 'guild', 'a').id, nextDaily);
+    assert.equal(currentStockCheck(db, 'guild', 'b').id, nextDaily);
   } finally { db.close(); }
 });
 

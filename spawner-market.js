@@ -6,7 +6,7 @@ import { hasBotAdminRole } from './admin-role.js';
 import { chartRanges } from './spawner-price-chart.js';
 import { observedPrices, renderSpawnerLineChart } from './spawner-line-chart.js';
 import { spawnerGuideCommand, handleSpawnerGuide } from './spawner-guide.js';
-import { stockCommands, initStockboard, handleStockInteraction, tickStockChecks, reportedStock, forceStockTotal, removeStockTotal, stockResetTime, stockChecksEnabled, setStockChecksEnabled, requestRemainingStock, recoverRemainingStockPrompts, stockBoardPanel,
+import { stockCommands, initStockboard, handleStockInteraction, tickStockChecks, reportedStock, forceStockTotal, removeStockTotal, sendTargetedStockCheck, stockResetTime, stockChecksEnabled, setStockChecksEnabled, requestRemainingStock, recoverRemainingStockPrompts, stockBoardPanel,
   sendTicketStockBoard, refreshTicketStockBoards, refreshStockBoards, removeLegacyTicketStockButtons } from './stockboard.js';
 import { getTicketLogChannels, tryClearTicketClaim } from './ticket-points.js';
 import { saveConfiguration } from './configuration-backup.js';
@@ -561,9 +561,16 @@ export function spawnerRulesPanel() {
 export const marketCommands = [
   spawnerGuideCommand,
   ...stockCommands,
-  new SlashCommandBuilder().setName('stockforce').setDescription('Set the total stock for a spawner type.')
-    .addIntegerOption(o => o.setName('amount').setDescription('New total stock').setRequired(true).setMinValue(0).setMaxValue(10000000))
-    .addStringOption(namedTypeOption),
+  new SlashCommandBuilder().setName('stockforce').setDescription('Manage spawner stock and checks.')
+    .addSubcommand(s => s.setName('set').setDescription('Set the total stock for a spawner type.')
+      .addIntegerOption(o => o.setName('amount').setDescription('New total stock').setRequired(true).setMinValue(0).setMaxValue(10000000))
+      .addStringOption(namedTypeOption))
+    .addSubcommand(s => {
+      s.setName('check').setDescription('Send a stock check to selected staff members.');
+      for (let n = 1; n <= 5; n++) s.addUserOption(o => o.setName(n === 1 ? 'member' : 'member' + n)
+        .setDescription('Member to receive the stock check').setRequired(n === 1));
+      return s;
+    }),
   new SlashCommandBuilder().setName('stockremove').setDescription('Remove stock from a spawner type.')
     .addIntegerOption(o => o.setName('amount').setDescription('Amount to remove').setRequired(true).setMinValue(1).setMaxValue(10000000))
     .addStringOption(namedTypeOption),
@@ -2122,6 +2129,22 @@ function tradeHistoryPanel(guild, target, owner, requestedPage = 0) {
 
 export async function handleSpawnerInteraction(i) {
   if (await handleSpawnerGuide(i)) return true;
+  if (i.isChatInputCommand() && i.commandName === 'stockforce' && i.options.getSubcommand() === 'check') {
+    if (!i.guildId || !canManageSpawner(i.member, i.guildId)) {
+      await privateReply(i, { content: 'Only spawner managers or bot admins can send stock checks.' }); return true;
+    }
+    await i.deferReply({ flags: MessageFlags.Ephemeral });
+    const members = [...new Set(['member', 'member2', 'member3', 'member4', 'member5']
+      .map(name => i.options.getUser(name)?.id).filter(Boolean))];
+    const result = await sendTargetedStockCheck(i.client, db, i.guildId, members);
+    let backupFailed = false;
+    if (result.sent || result.failed) {
+      try { await saveConfiguration(i.guild); } catch { backupFailed = true; }
+    }
+    await i.editReply(result.error ?? 'Stock check DMs sent: ' + result.sent + ' · Failed: ' + result.failed + ' · Ineligible: ' + result.skipped +
+      (backupFailed ? ' · Restart backup failed.' : ''));
+    return true;
+  }
   if (i.isChatInputCommand() && i.commandName === 'stockremove') {
     if (!i.guildId || !canManageSpawner(i.member, i.guildId)) {
       await privateReply(i, { content: 'Only spawner managers or bot admins can remove stock.' }); return true;

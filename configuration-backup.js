@@ -77,7 +77,7 @@ export function configurationSnapshot(guildId) {
   const stockChecks = {};
   const marketDb = connection('spawner-market');
   if (marketDb && schema(marketDb, 'stock_rounds')) {
-    for (const table of ['stock_drafts', 'stock_submissions']) {
+    for (const table of ['stock_drafts', 'stock_submissions', 'stock_target_checks']) {
       const sql = marketDb.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name=?").get(table)?.sql;
       if (!sql) continue;
       const rows = marketDb.prepare('SELECT s.* FROM "' + table + '" s JOIN stock_rounds r ON r.id=s.round_id WHERE r.guild_id=? ORDER BY s.rowid').all(guildId);
@@ -102,7 +102,7 @@ export function restoreConfigurationSnapshot(guildId, snapshot) {
     const db = connection(name, true);
     db.exec('BEGIN IMMEDIATE');
     if (name === 'spawner-market' && snapshot.stockChecks && schema(db, 'stock_rounds')) {
-      for (const table of ['stock_drafts', 'stock_submissions']) {
+      for (const table of ['stock_drafts', 'stock_submissions', 'stock_target_checks']) {
         if (db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(table))
           db.prepare('DELETE FROM "' + table + '" WHERE round_id IN (SELECT id FROM stock_rounds WHERE guild_id=?)').run(guildId);
       }
@@ -140,7 +140,7 @@ export function restoreConfigurationSnapshot(guildId, snapshot) {
         }
       }
       if (name === 'spawner-market' && snapshot.stockChecks) {
-        for (const table of ['stock_drafts', 'stock_submissions']) {
+        for (const table of ['stock_drafts', 'stock_submissions', 'stock_target_checks']) {
           const check = snapshot.stockChecks[table];
           if (!check) continue;
           if (!new RegExp('^CREATE TABLE (?:IF NOT EXISTS )?["` ]?' + table + '["` ]?\\s*\\(', 'i').test(check.sql) || !Array.isArray(check.rows))

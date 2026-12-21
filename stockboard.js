@@ -13,6 +13,7 @@ export const stockCommands = [
 export function initStockboard(db) {
   db.exec(`
     CREATE TABLE IF NOT EXISTS stock_rounds (id INTEGER PRIMARY KEY AUTOINCREMENT, guild_id TEXT NOT NULL, started INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS stock_target_checks (round_id INTEGER NOT NULL, user_id TEXT NOT NULL, PRIMARY KEY(round_id, user_id));
     CREATE TABLE IF NOT EXISTS stock_schedule (guild_id TEXT PRIMARY KEY, next_at INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS stock_drafts (round_id INTEGER NOT NULL, user_id TEXT NOT NULL, key TEXT NOT NULL,
       quantity INTEGER NOT NULL, PRIMARY KEY(round_id, user_id, key));
@@ -73,7 +74,14 @@ async function backUpStock(interaction, guildId) {
       flags: MessageFlags.Ephemeral }).catch(() => {});
   }
 }
-const latest = (db, guild) => db.prepare('SELECT * FROM stock_rounds WHERE guild_id = ? ORDER BY id DESC LIMIT 1').get(guild);
+const latest = (db, guild) => db.prepare(`SELECT * FROM stock_rounds r WHERE guild_id = ? AND NOT EXISTS
+  (SELECT 1 FROM stock_target_checks t WHERE t.round_id = r.id) ORDER BY id DESC LIMIT 1`).get(guild);
+export function currentStockCheck(db, guild, user) {
+  return db.prepare(`SELECT * FROM stock_rounds r WHERE guild_id = ? AND (
+    NOT EXISTS (SELECT 1 FROM stock_target_checks t WHERE t.round_id = r.id) OR
+    EXISTS (SELECT 1 FROM stock_target_checks t WHERE t.round_id = r.id AND t.user_id = ?))
+    ORDER BY id DESC LIMIT 1`).get(guild, user);
+}
 const groups = list => Array.from({ length: Math.ceil(list.length / 5) }, (_, n) => list.slice(n * 5, n * 5 + 5));
 
 export function reportedStock(db, guild) {
@@ -402,6 +410,38 @@ export async function startStockCheck(client, db, guildId, icon, onChange) {
   }
   return { sent, failed };
 }
+
+export async function sendTargetedStockCheck(client, db, guildId, userIds) {
+  const role = roles(db, guildId);
+  if (!role.primary_role && !role.trusted_role) return { error: 'Set a Spawner Team or Trusted role in /configurespawner first.' };
+  const guild = await client.guilds.fetch(guildId);
+  const targets = [];
+  let skipped = 0;
+  for (const id of new Set(userIds)) {
+    const member = await guild.members.fetch(id).catch(() => null);
+    if (member?.id === id && eligible(member, role)) targets.push(member); else skipped++;
+  }
+  if (!targets.length) return { sent: 0, failed: 0, skipped };
+  const now = Date.now();
+  let round;
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    round = Number(db.prepare('INSERT INTO stock_rounds (guild_id, started) VALUES (?, ?)').run(guildId, now).lastInsertRowid);
+    for (const member of targets) {
+      db.prepare('INSERT INTO stock_target_checks VALUES (?, ?)').run(round, member.id);
+      db.prepare(`INSERT INTO stock_drafts (round_id, user_id, key, quantity, edited_at)
+        SELECT ?, user_id, key, quantity, ? FROM stock_inventory WHERE guild_id = ? AND user_id = ? AND quantity > 0`)
+        .run(round, now, guildId, member.id);
+    }
+    db.exec('COMMIT');
+  } catch (error) { db.exec('ROLLBACK'); throw error; }
+  let sent = 0, failed = 0;
+  for (const member of targets) {
+    try { await member.send(stockCheckPanel(db, guildId, round, member.id)); sent++; }
+    catch { failed++; }
+  }
+  return { sent, failed, skipped };
+}
 export async function tickStockChecks(client, db, guild, icon, onChange) {
   const role = roles(db, guild);
   if (role.stock_checks_enabled === 0 || !role.primary_role || !role.trusted_role) return;
@@ -491,7 +531,7 @@ export async function handleStockInteraction(i, db, canManage, icon, onChange) {
   if (i.customId.startsWith('stock:remaining')) return handleRemainingStock(i, db, icon, onChange);
   const [, action, guildId, rawRound, rawPage] = i.customId.split(':');
   const round = Number(rawRound);
-  const current = latest(db, guildId);
+  const current = currentStockCheck(db, guildId, i.user.id);
   if (!current || current.id !== round) {
     await reply(i, 'This stock check has ended. Use the latest stock check DM.'); return true;
   }
