@@ -698,6 +698,15 @@ client.once(Events.ClientReady, async (readyClient) => {
   try {
     await restoreSpawnerSettings(readyClient, serverId).catch(error =>
       console.error('Could not restore spawner settings backup.', error.code ?? error.message));
+    const server = await readyClient.guilds.fetch(serverId);
+    try {
+      await restoreConfiguration(server);
+      await saveConfiguration(server);
+      console.log('Configuration backup is ready.');
+    } catch (error) {
+      console.error('Configuration backup unavailable. Check Manage Channels and backup channel permissions.', error.code ?? error.message);
+    }
+    startConfigurationBackups(server);
     restoreSpawnerMarket(readyClient, serverId);
     console.log(`Restored ${restorePolls(readyClient)} polls and ${restoreReminders(readyClient)} reminders.`);
     const restoredGiveaways = restoreGiveawayTimers(readyClient);
@@ -709,15 +718,7 @@ client.once(Events.ClientReady, async (readyClient) => {
     refreshGiveawayPanels(readyClient).then((refreshedGiveaways) => {
       console.log(`Refreshed ${refreshedGiveaways} giveaway panel${refreshedGiveaways === 1 ? '' : 's'}.`);
     }).catch((error) => console.error('Could not refresh giveaway panels.', error.code ?? error.message ?? ''));
-    const server = await readyClient.guilds.fetch(serverId);
-    try {
-      await restoreConfiguration(server);
-      await saveConfiguration(server);
-      console.log('Configuration backup is ready.');
-    } catch (error) {
-      console.error('Configuration backup unavailable. Check Manage Channels and backup channel permissions.', error.code ?? error.message);
-    }
-    startConfigurationBackups(server);
+
     await restoreServerAutomod(server).catch(error =>
       console.error('Could not restore server AutoMod rules.', error.code ?? error.message));
     const managedCommands = [
@@ -1847,4 +1848,5 @@ try {
   client.destroy();
   process.exitCode = 1;
 }
+
 
