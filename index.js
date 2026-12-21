@@ -1,3 +1,4 @@
+import { restoreConfiguration, saveConfiguration, startConfigurationBackups } from './configuration-backup.js';
 import { ActionRowBuilder, ApplicationFlagsBitField, ButtonBuilder, ButtonStyle, ChannelSelectMenuBuilder, ChannelType, Client, ContainerBuilder, EmbedBuilder, Events, GatewayIntentBits, MessageFlags, Partials, PermissionFlagsBits, REST, RoleSelectMenuBuilder, Routes, SectionBuilder, SlashCommandBuilder, StringSelectMenuBuilder, TextDisplayBuilder, ThumbnailBuilder } from 'discord.js';
 import { applications, configureApply, handleApplication, handleApplicationAnswer, handleApplicationConfigInteraction, handleApplicationVisibilityCommand, hideApplication, postApplicationPanel, refreshApplicationPanels, recoverApplicationReviewQueue, restoreApplicationClosures, unhideApplication } from './applications.js';
 import { applicationReviewCommand, handleApplicationReviewUI, refreshReviewDashboard } from './application-review-ui.js';
@@ -14,7 +15,7 @@ import { configureStaffChannel, handleStaffCommand, handleStrikeButton } from '.
 import { autocompletePingRole, configurePingRole, editPing, getPingRoleManager, handlePingRoleReaction, handlePingRoleSetupInteraction, pingRoles, postPingRoles, setPing, updatePingRole, recolorPingRolePanel } from './ping-roles.js';
 import { cacheTicketGuildMembers, handleTicketButton, handleTicketCommand, handleTicketDestinationInteraction, handleTicketForm, handleTicketMovePrefix, handleTicketPrefixCommand, handleTicketRatingInteraction, handleTicketSelect, handleTicketStaffMessage, isTicketRenameRequest, postTicketPanel, restoreTicketCloseRequests, syncTicketClaimPanels, syncTicketLockState, ticketCommands, ticketDestinationCommands, ticketPanel } from './tickets.js';
 import { clearTicketPrimaryHighStaffRole, clearTicketPrimaryStaffRole, getTicketLogChannels, getTicketPointTotals, getTicketPointsLeaderboard, getTicketPrimaryHighStaffRole, getTicketPrimaryStaffRole, getTicketStaffRoleSlotCount, getTicketStaffRoles, removeTicketStaffRole, removeTicketStaffRolePlace, setFirstStaffMessageClaimEnabled, setLockFirstEnabled, setTicketLogChannel, setTicketPrimaryHighStaffRole, setTicketPrimaryStaffRole, setTicketStaffRole, setTicketStaffRoleSlotCount } from './ticket-points.js';
-import { brandedPanelEmbed, removeLegacyPanelSignatures, recolorExistingPanels, refreshTicketCenters } from './panel-brand.js';
+import { brandedPanelEmbed, removeLegacyPanelSignatures, recolorExistingPanels, refreshTicketCenters, recoverTicketPrimaryRole } from './panel-brand.js';
 import { panelAddCommand, handlePanelAdd, panelIdCheckCommand, editPanelCommand, handlePanelManagement, basePostCommand, handleBasePost, refreshLegacyBasePosts, forgetDeletedBasePanel } from './panel-add.js';
 import { configureWb, configureWelcomeGoodbye, handleWelcomeGoodbyeInteraction, postWelcomeGoodbyeSetup, sendGoodbyeMessage, sendWelcomeMessage } from './welcome-goodbye.js';
 import { configureGiveawaysCommand, dailyGiveawayCommand, dailyToggleCommand, getGiveawayCreatorRole, giveawayCommand, handleGiveawayInteraction, handleGiveawayPrefixCommand, handleGiveawaySponsorMessage, quickdropToggleCommand, refreshGiveawayPanels, restoreDailyGiveawaySchedules, restoreGiveawayTimers, restoreQuickdropSchedules } from './giveaways.js';
@@ -691,6 +692,16 @@ client.once(Events.ClientReady, async (readyClient) => {
       return 0;
     });
   try {
+    const configGuild = await readyClient.guilds.fetch(serverId);
+    try {
+      await restoreConfiguration(configGuild);
+      await recoverTicketPrimaryRole(configGuild);
+      await saveConfiguration(configGuild);
+      console.log('Configuration backup is ready.');
+    } catch (error) {
+      console.error('Configuration backup or ticket role recovery unavailable.', error.code ?? error.message);
+    }
+    startConfigurationBackups(configGuild);
     restoreSpawnerMarket(readyClient, serverId);
     console.log(`Restored ${restorePolls(readyClient)} polls and ${restoreReminders(readyClient)} reminders.`);
     const restoredGiveaways = restoreGiveawayTimers(readyClient);
@@ -1259,6 +1270,9 @@ client.on(Events.InteractionCreate, async (interaction) => {
         .catch((replyError) => console.error('Could not send the component interaction error reply.', replyError.code ?? replyError.message ?? ''));
     }
   } finally {
+    if (interaction.guildId === serverId && interaction.guild && (interaction.isChatInputCommand() || interaction.customId)) {
+      await saveConfiguration(interaction.guild).catch(error => console.error('Configuration backup failed.', error.code ?? error.message));
+    }
     const elapsed = performance.now() - startedAt;
     if (interaction.isChatInputCommand() && elapsed > 1500) {
       console.warn(`Slash command /${interaction.commandName} handler took ${Math.round(elapsed)} ms (gateway ping: ${Math.round(client.ws.ping)} ms).`);

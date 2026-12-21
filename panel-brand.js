@@ -8,6 +8,42 @@ migrations.exec('CREATE TABLE IF NOT EXISTS gold_panels_v1 (guild_id TEXT PRIMAR
 const PANEL_GOLD = 0xd4af37;
 migrations.exec('CREATE TABLE IF NOT EXISTS ticket_centers_v2 (guild_id TEXT PRIMARY KEY)');
 
+// Recover the role encoded by our own older ticket centers if no backup exists.
+export async function recoverTicketPrimaryRole(guild) {
+  const { getTicketPrimaryStaffRole, setTicketPrimaryStaffRole } = await import('./ticket-points.js');
+  if (getTicketPrimaryStaffRole(guild.id)) return false;
+  await guild.roles.fetch();
+  await guild.channels.fetch();
+  const candidates = new Set();
+  for (const channel of guild.channels.cache.values()) {
+    if (!channel?.isTextBased?.() || !channel.messages || !channel.permissionsFor(guild.members.me)?.has(
+      [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.ReadMessageHistory])) continue;
+    try {
+      let before;
+      while (true) {
+        const messages = await channel.messages.fetch({ limit: 100, ...(before ? { before } : {}) });
+        for (const message of messages.values()) {
+          if (message.author.id !== guild.client.user.id) continue;
+          const json = JSON.stringify(message.components.map(c => c.toJSON()));
+          for (const match of json.matchAll(/control-ticket:select:(\d{17,20})/g)) {
+            const role = guild.roles.cache.get(match[1]);
+            if (role && role.id !== guild.id && !role.managed) candidates.add(role.id);
+          }
+        }
+        const last = [...messages.values()].at(-1)?.id;
+        if (messages.size < 100 || !last || last === before) break;
+        before = last;
+      }
+    } catch (error) {
+      console.warn('Could not inspect a channel for a legacy ticket center.', channel.id, error.code ?? error.message);
+    }
+  }
+  if (candidates.size !== 1) return false;
+  setTicketPrimaryStaffRole(guild.id, [...candidates][0]);
+  console.log('Recovered the primary staff role from an existing ticket center.');
+  return true;
+}
+
 export async function refreshTicketCenters(guild) {
   const migrationKey = guild.id + ':application-emojis-v1';
   if (migrations.prepare('SELECT guild_id FROM ticket_centers_v2 WHERE guild_id = ?').get(migrationKey)) return 0;
