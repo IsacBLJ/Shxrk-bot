@@ -204,7 +204,14 @@ export function stockBoardPanel(db, guild, icon = () => '📦') {
   const text = new TextDisplayBuilder().setContent('## 📦 Spawner Stockboard\n' +
     types(db, guild).map(t => icon(guild, t.key) + ' **' + t.name + '** · ' + (stock.get(t.key) ?? 0).toLocaleString('en-US')).join('\n') +
     '\n-# ' + count + ' member' + (count === 1 ? '' : 's') + ' submitted' + (round ? ' · Last check <t:' + Math.floor(round.started / 1000) + ':R>' : ''));
-  return { flags: MessageFlags.IsComponentsV2, components: [new ContainerBuilder().setAccentColor(0xd4af37).addTextDisplayComponents(text)], allowedMentions: noPings };
+  const panel = new ContainerBuilder().setAccentColor(0xd4af37).addTextDisplayComponents(text);
+  const list = types(db, guild).filter(t => !t.hidden);
+  // Discord allows at most five action rows in a container.
+  for (let n = 0; n < Math.min(list.length, 25); n += 5) {
+    panel.addActionRowComponents(row(...list.slice(n, n + 5).map(t =>
+      button('stock:own:' + guild + ':' + t.key, ('Your Stock · ' + t.name.replace(/ Spawner$/, '')).slice(0, 80), ButtonStyle.Success))));
+  }
+  return { flags: MessageFlags.IsComponentsV2, components: [panel], allowedMentions: noPings };
 }
 const TICKET_STOCK_PAGE = 25;
 export function ticketStockPanel(db, guild, key, icon = () => '📦', page = 0) {
@@ -222,6 +229,8 @@ export function ticketStockPanel(db, guild, key, icon = () => '📦', page = 0) 
     (lines.length ? lines.join('\n') : 'No stock has been reported for this spawner.') +
     (pages > 1 ? '\n-# Page ' + (current + 1) + '/' + pages : '');
   const panel = new ContainerBuilder().setAccentColor(0xd4af37).addTextDisplayComponents(new TextDisplayBuilder().setContent(content));
+  if (type && !type.hidden) panel.addActionRowComponents(row(
+    button('stock:own:' + guild + ':' + key, 'Your Stock', ButtonStyle.Success)));
   if (pages > 1) panel.addActionRowComponents(row(
     button('stock:ticketpage:' + guild + ':' + key + ':' + (current - 1), 'Previous').setDisabled(current === 0),
     button('stock:ticketpage:' + guild + ':' + key + ':' + (current + 1), 'Next').setDisabled(current === pages - 1)));
@@ -324,6 +333,39 @@ export async function handleStockInteraction(i, db, canManage, icon, onChange) {
     return true;
   }
   if (!i.customId?.startsWith('stock:')) return false;
+  if (/^stock:own(?:-save)?:/.test(i.customId)) {
+    const [, action, guildId, key] = i.customId.split(':');
+    const type = types(db, guildId).find(t => t.key === key && !t.hidden);
+    if (!i.guildId || i.guildId !== guildId || !type) {
+      await reply(i, 'This stock control is unavailable.'); return true;
+    }
+    const member = i.member?.roles?.cache ? i.member : await i.guild.members.fetch(i.user.id).catch(() => null);
+    if (member?.id !== i.user.id || !eligible(member, roles(db, guildId))) {
+      await reply(i, 'Only Spawner Team or Trusted members can update their stock.'); return true;
+    }
+    if (action === 'own' && i.isButton()) {
+      const saved = db.prepare('SELECT quantity FROM stock_inventory WHERE guild_id = ? AND user_id = ? AND key = ?')
+        .get(guildId, i.user.id, key);
+      const input = new TextInputBuilder().setCustomId('quantity').setLabel('How many do you have?')
+        .setStyle(TextInputStyle.Short).setRequired(true).setMaxLength(8).setPlaceholder('Enter quantity, or 0');
+      if (saved) input.setValue(String(saved.quantity));
+      await i.showModal(new ModalBuilder().setCustomId('stock:own-save:' + guildId + ':' + key)
+        .setTitle(type.name.slice(0, 45)).addComponents(row(input)));
+      return true;
+    }
+    if (action === 'own-save' && i.isModalSubmit()) {
+      const raw = i.fields.getTextInputValue('quantity').trim();
+      if (!/^\d+$/.test(raw) || Number(raw) > 10000000) {
+        await reply(i, 'Enter a whole number from 0 to 10,000,000.'); return true;
+      }
+      saveMemberStock(db, guildId, i.user.id, key, Number(raw));
+      await reply(i, 'Your ' + type.name + ' stock was saved as ' + Number(raw).toLocaleString('en-US') + '.');
+      void refreshStockBoards(i.client, db, guildId, icon);
+      if (onChange) void onChange();
+      return true;
+    }
+    await reply(i, 'This stock control is unavailable.'); return true;
+  }
   if (i.customId.startsWith('stock:test')) return handleStockTest(i, db);
   if (i.customId.startsWith('stock:ticketpage:') && i.isButton()) {
     const [, , guild, key, rawPage] = i.customId.split(':');

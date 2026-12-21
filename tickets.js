@@ -60,6 +60,10 @@ function ticketDestination(guildId, type) {
     (['base_join', 'partnership'].includes(type) ? getTicketDestinationCategory(guildId, 'support') ??
       (ticketCategoryConfig.guildId === guildId ? ticketCategoryConfig.categories.support : null) : null);
 }
+async function fetchTicketCategory(guild, id) {
+  if (!id) return null;
+  return guild.channels.cache.get(id) ?? await guild.channels.fetch(id).catch(() => null);
+}
 
 export const ticketDestinationCommands = [
   new SlashCommandBuilder().setName('configuretickets').setDescription('Configure ticket destinations and behavior.'),
@@ -71,7 +75,7 @@ export const ticketDestinationCommands = [
 function ticketDestinationPanel(guild, ownerId, selectedType = null) {
   const lines = categories.map(({ value, label }) => {
     const id = ticketDestination(guild.id, value);
-    return `**${label}** — ${id && guild.channels.cache.get(id)?.type === ChannelType.GuildCategory ? `<#${id}>` : '*Not set*'}`;
+    return `**${label}** — ${id ? `<#${id}>` : '*Not set*'}`;
   });
   const picker = new StringSelectMenuBuilder().setCustomId(`ticket-dest:type:${ownerId}`)
     .setPlaceholder('Choose a ticket type').addOptions(categories.map(({ value, label }) => ({
@@ -136,13 +140,16 @@ export async function handleTicketDestinationInteraction(interaction) {
       return true;
     }
     if (action === 'channel' && interaction.isChannelSelectMenu()) {
+      await interaction.deferUpdate();
       const channel = interaction.guild.channels.cache.get(interaction.values[0]) ??
         await interaction.guild.channels.fetch(interaction.values[0]).catch(() => null);
       if (channel?.type !== ChannelType.GuildCategory || channel.guildId !== interaction.guildId) {
-        await interaction.reply({ content: 'Choose a category from this server.', flags: MessageFlags.Ephemeral });
+        await interaction.followUp({ content: 'Choose a category from this server.', flags: MessageFlags.Ephemeral });
         return true;
       }
       setTicketDestinationCategory(interaction.guildId, selected, channel.id);
+      await interaction.editReply(ticketDestinationPanel(interaction.guild, ownerId, selected));
+      return true;
     } else if (action !== 'type' || !interaction.isStringSelectMenu()) return false;
     await interaction.update(ticketDestinationPanel(interaction.guild, ownerId, selected));
     return true;
@@ -549,7 +556,7 @@ async function openTicketFromForm(interaction, form, panelMessage = null, giveaw
   const selected = categories.find((category) => category.value === type);
   const guild = interaction.guild;
   const parentCategoryId = ticketDestination(guild.id, type);
-  const parentCategory = guild.channels.cache.get(parentCategoryId);
+  const parentCategory = await fetchTicketCategory(guild, parentCategoryId);
   const botMember = guild.members.me;
   const supportRole = guild.roles.cache.get(supportRoleId);
   if (!ticketLogChannelId(guild.id, type)) {
@@ -905,10 +912,10 @@ export async function postTicketPanel(interaction) {
     return;
   }
 
-  const missingTicketCategory = categories.some((category) => {
-    const destination = interaction.guild.channels.cache.get(ticketDestination(interaction.guildId, category.value));
-    return destination?.type !== ChannelType.GuildCategory || destination.guildId !== interaction.guildId;
-  });
+  const destinations = await Promise.all(categories.map(category =>
+    fetchTicketCategory(interaction.guild, ticketDestination(interaction.guildId, category.value))));
+  const missingTicketCategory = destinations.some(destination =>
+    destination?.type !== ChannelType.GuildCategory || destination.guildId !== interaction.guildId);
   if (missingTicketCategory) {
     await interaction.reply({ content: 'One or more ticket categories are missing. Ask a server manager to check the ticket category setup.', flags: MessageFlags.Ephemeral });
     return;
@@ -951,7 +958,7 @@ export async function createSpawnerOrderTicket(guild, { customerId, staffId, sup
   const bot = guild.members.me ?? await guild.members.fetchMe();
   const role = guild.roles.cache.get(supportRoleId) ?? await guild.roles.fetch(supportRoleId).catch(() => null);
   if (!role || role.id === guild.id) throw new Error('Set a valid Primary Spawner Team Role in /configurespawner.');
-  const parent = parentId ? guild.channels.cache.get(parentId) : null;
+  const parent = await fetchTicketCategory(guild, parentId);
   const access = [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.ReadMessageHistory,
     PermissionFlagsBits.AttachFiles, PermissionFlagsBits.EmbedLinks];
   const overwrites = new Map([
@@ -2676,7 +2683,7 @@ export async function handleTicketSelect(interaction) {
     : panelRoleId;
   const supportRole = interaction.guild.roles.cache.get(supportRoleId);
   const parentCategoryId = selected ? ticketDestination(interaction.guildId, selected.value) : null;
-  const parentCategory = parentCategoryId ? interaction.guild.channels.cache.get(parentCategoryId) : null;
+  const parentCategory = await fetchTicketCategory(interaction.guild, parentCategoryId);
   const botMember = interaction.guild.members.me;
   if (isHighStaffTicket && !supportRoleId) {
     await interaction.reply({ content: 'Set the Primary High Staff Role in `/configurestaffrole` before opening this ticket.', flags: MessageFlags.Ephemeral });

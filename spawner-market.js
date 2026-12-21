@@ -7,7 +7,7 @@ import { chartRanges } from './spawner-price-chart.js';
 import { observedPrices, renderSpawnerLineChart } from './spawner-line-chart.js';
 import { spawnerGuideCommand, handleSpawnerGuide } from './spawner-guide.js';
 import { stockCommands, initStockboard, handleStockInteraction, tickStockChecks, reportedStock, stockResetTime, requestRemainingStock, stockBoardPanel,
-  sendTicketStockBoard, refreshTicketStockBoards } from './stockboard.js';
+  sendTicketStockBoard, refreshTicketStockBoards, refreshStockBoards } from './stockboard.js';
 import { getTicketLogChannels, tryClearTicketClaim } from './ticket-points.js';
 import { taxBoardCommand, forceTaxCommand, taxHistoryCommand, traderProfileCommand, taxRemindCommand,
   initSpawnerTax, handleSpawnerTaxInteraction, recordSpawnerTax, refreshTaxBoards } from './spawner-tax.js';
@@ -309,9 +309,9 @@ export function stockEditorPanel(guild, type, stock) {
   const panel = new ContainerBuilder().setAccentColor(0x20bd80)
     .addTextDisplayComponents(new TextDisplayBuilder().setContent('## ' + spawnerIcon(guild, type.key) + ' ' + type.name +
       '\n🛒 **Buy price:** ' + abbreviatedPrice(type.quick_buy) + '\n💰 **Sell price:** ' + abbreviatedPrice(type.quick_sell) +
-      '\n🔄 **Available for:** Buy & Sell'))
+      '\n🔄 **Available for:** Buy & Sell\n**Stock:** ' + stock.toLocaleString('en-US')))
     .addActionRowComponents(row(
-      button('market:stockview:' + type.key + ':0', 'Stock (' + stock + ')'),
+      button('stock:own:' + guild + ':' + type.key, 'Your Stock', ButtonStyle.Success),
       button('market:stockedit:sell:' + type.key, 'Set Sell Price'),
       button('market:stockedit:buy:' + type.key, 'Set Buy Price'),
       button('market:stocktrade:' + type.key, 'Buy/Sell', ButtonStyle.Primary)));
@@ -2891,7 +2891,7 @@ export function restoreSpawnerMarket(client, guild) {
   seed(guild);
   void refreshStockEditorPanels(client, guild, true).catch(error => console.warn('Could not restore stock panels.', error.code ?? error.message));
   void refreshMarketPanels(client, guild);
-  void refreshTicketStockBoards(client, db, guild, spawnerIcon);
+  void refreshStockBoards(client, db, guild, spawnerIcon);
   void refreshTaxBoards(client, db, guild);
   void refreshTradeChecklists(client, guild).then(count => {
     if (count) console.log(`Refreshed ${count} trade checklist(s).`);
