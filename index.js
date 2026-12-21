@@ -26,6 +26,7 @@ import { formatConfigurationResponses } from './config-format.js';
 import { configureModerationCommand, handleModerationInteraction, handleModerationPrefixCommand, moderationSlashCommands } from './moderation-commands.js';
 import { searchMemberCommand, handleMemberSearchInteraction, handleMemberSearchMessage } from './search-member.js';
 import { helpCommand, handleHelpInteraction, handleHelpMessage, setHelpCommands } from './help.js';
+import { handleRolePrefix } from './role-command.js';
 import { handleServerInfo, serverInfoCommand } from './server-info.js';
 import { handleStatsInteraction, recordMemberJoin, seedMemberJoins, statsCommand } from './member-stats.js';
 import { handleSayInteraction, sayCommand } from './say.js';
@@ -1760,6 +1761,7 @@ client.on(Events.MessageCreate, async (message) => {
     }
     if (message.guild) grantBotAdminBypass(message.member, message.guildId, message);
     if (message.guildId && !message.author.bot && !message.webhookId && !message.system) {
+      if (messageContentEnabled && await handleRolePrefix(message)) return;
       if (messageContentEnabled && await handleSpawnerMessage(message)) return;
       if (message.guildId === serverId && messageContentEnabled && await handleAutomodPrefix(message)) return;
       if (messageContentEnabled && await handleHelpMessage(message)) return;

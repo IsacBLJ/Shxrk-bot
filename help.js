@@ -23,6 +23,7 @@ const prefixForms = {
 };
 
 const prefixOnly = [
+  { forms: ['!role add @member role name', '!role remove @member role name'], description: 'Add or remove a server role.' },
   { forms: ['!oi'], description: 'Send an order renewal or cancellation reminder in a claimed spawner ticket.' },
   { forms: ['?lock'], description: 'Lock the current channel.' },
   { forms: ['?unlock'], description: 'Restore the current channel after a lock.' },
