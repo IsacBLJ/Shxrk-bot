@@ -54,13 +54,39 @@ export async function handleRoleRemove(i) {
     return true;
   }
   if (action === 'remove' && i.isRoleSelectMenu()) {
-    s.remove = [...new Set(i.values)];
-    await i.update({ content: 'Remove: ' + mentions(s.remove) + '\nSelect the roles members must have to be affected (for example Trusted).',
+    const combined = [...new Set([...(s.remove || []), ...i.values])];
+    if (combined.length > 25) { await i.reply({ content: 'Choose up to 25 roles to remove in total.', flags: privateFlags }); return true; }
+    s.remove = combined;
+    await i.update({ content: 'Roles to remove: ' + mentions(s.remove) + '\nAdd more roles or continue to target roles.',
+      components: [new ActionRowBuilder().addComponents(button('more-remove', key, 'Add more roles', ButtonStyle.Secondary).setDisabled(s.remove.length >= 25),
+        button('next', key, 'Continue', ButtonStyle.Primary), button('cancel', key, 'Cancel', ButtonStyle.Secondary))], allowedMentions: { parse: [] } });
+    return true;
+  }
+  if (action === 'more-remove' && i.isButton() && s.remove) {
+    await i.update({ content: 'Roles to remove: ' + mentions(s.remove) + '\nSelect additional roles to remove.',
+      components: [select('remove', key, 'Add roles to remove')], allowedMentions: { parse: [] } });
+    return true;
+  }
+  if (action === 'next' && i.isButton() && s.remove) {
+    await i.update({ content: 'Roles to remove: ' + mentions(s.remove) + '\nSelect the roles members must have to be affected.',
       components: [select('target', key, 'Target member roles')], allowedMentions: { parse: [] } });
     return true;
   }
   if (action === 'target' && i.isRoleSelectMenu() && s.remove) {
-    s.targets = [...new Set(i.values)];
+    const combined = [...new Set([...(s.targets || []), ...i.values])];
+    if (combined.length > 25) { await i.reply({ content: 'Choose up to 25 target roles in total.', flags: privateFlags }); return true; }
+    s.targets = combined;
+    await i.update({ content: 'Target roles: ' + mentions(s.targets) + '\nAdd more target roles or review the removal.',
+      components: [new ActionRowBuilder().addComponents(button('more-target', key, 'Add more target roles', ButtonStyle.Secondary).setDisabled(s.targets.length >= 25),
+        button('review', key, 'Review', ButtonStyle.Primary), button('cancel', key, 'Cancel', ButtonStyle.Secondary))], allowedMentions: { parse: [] } });
+    return true;
+  }
+  if (action === 'more-target' && i.isButton() && s.targets) {
+    await i.update({ content: 'Target roles: ' + mentions(s.targets) + '\nSelect additional target roles.',
+      components: [select('target', key, 'Add target member roles')], allowedMentions: { parse: [] } });
+    return true;
+  }
+  if (action === 'review' && i.isButton() && s.remove && s.targets) {
     await i.update({ content: 'Remove ' + mentions(s.remove) + ' from every human member with **any** of ' + mentions(s.targets) + '?',
       components: [new ActionRowBuilder().addComponents(button('confirm', key, 'Confirm removal', ButtonStyle.Danger),
         button('cancel', key, 'Cancel', ButtonStyle.Secondary))], allowedMentions: { parse: [] } });
