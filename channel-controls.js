@@ -1,5 +1,5 @@
 import { DatabaseSync } from 'node:sqlite';
-import { ActionRowBuilder, ButtonBuilder, ButtonStyle, ChannelSelectMenuBuilder, ChannelType, ContainerBuilder, MessageFlags, ModalBuilder, PermissionFlagsBits, RoleSelectMenuBuilder, SlashCommandBuilder, TextDisplayBuilder, TextInputBuilder, TextInputStyle, UserSelectMenuBuilder } from 'discord.js';
+import { ActionRowBuilder, AutoModerationActionType, AutoModerationRuleEventType, AutoModerationRuleTriggerType, ButtonBuilder, ButtonStyle, ChannelSelectMenuBuilder, ChannelType, ContainerBuilder, MessageFlags, ModalBuilder, PermissionFlagsBits, RoleSelectMenuBuilder, SlashCommandBuilder, TextDisplayBuilder, TextInputBuilder, TextInputStyle, UserSelectMenuBuilder } from 'discord.js';
 
 let database;
 
@@ -18,6 +18,9 @@ function db() {
       );
       CREATE TABLE IF NOT EXISTS protected_member_rules (
         guild_id TEXT NOT NULL, user_id TEXT NOT NULL, rule_id TEXT NOT NULL, PRIMARY KEY (guild_id, user_id)
+      );
+      CREATE TABLE IF NOT EXISTS ping_protection_native_rules (
+        guild_id TEXT PRIMARY KEY, rule_id TEXT NOT NULL
       );
       CREATE TABLE IF NOT EXISTS ping_protection_strikes (
         guild_id TEXT NOT NULL, user_id TEXT NOT NULL, count INTEGER NOT NULL DEFAULT 0,
@@ -199,9 +202,10 @@ export async function handleChannelLockInteraction(interaction) {
         await interaction.reply({ content: 'Select a member first.', flags: MessageFlags.Ephemeral });
         return true;
       }
+      await interaction.deferUpdate();
       const result = await changePingProtection(interaction.guild, selectedMemberId,
         action === 'protect' ? 'set' : 'remove', interaction.user.tag);
-      await interaction.update({ components: [privacySetupPanel(interaction.guild, ownerId, selectedMemberId, result)],
+      await interaction.editReply({ components: [privacySetupPanel(interaction.guild, ownerId, selectedMemberId, result)],
         allowedMentions: { parse: [] } });
       return true;
     }
@@ -332,16 +336,95 @@ export function getProtectedMemberIds(guildId) {
   return new Set(db().prepare('SELECT user_id FROM protected_members WHERE guild_id = ?').all(guildId).map(row => row.user_id));
 }
 
+// Discord accepts at most ten Rust regex patterns, each up to 260 characters.
+export function pingProtectionPatterns(ids) {
+  const patterns = [];
+  let group = [];
+  const format = values => '<@!?(?:' + values.join('|') + ')>';
+  for (const id of [...new Set(ids)].sort()) {
+    if (!/^\d{1,20}$/.test(id)) throw new Error('Invalid member ID');
+    if (group.length && format([...group, id]).length > 260) {
+      patterns.push(format(group));
+      group = [];
+    }
+    group.push(id);
+  }
+  if (group.length) patterns.push(format(group));
+  if (patterns.length > 10) throw new Error('Discord AutoMod ping-protection limit reached');
+  return patterns;
+}
+
+const protectionUpdates = new Map();
+function withProtectionLock(guildId, operation) {
+  const previous = protectionUpdates.get(guildId) ?? Promise.resolve();
+  const current = previous.catch(() => {}).then(operation);
+  protectionUpdates.set(guildId, current);
+  return current.finally(() => {
+    if (protectionUpdates.get(guildId) === current) protectionUpdates.delete(guildId);
+  });
+}
+
+async function syncNativePingRule(guild, ids) {
+  const patterns = pingProtectionPatterns(ids);
+  const saved = db().prepare('SELECT rule_id FROM ping_protection_native_rules WHERE guild_id = ?').get(guild.id);
+  const rules = await guild.autoModerationRules.fetch();
+  const existing = saved ? rules.get(saved.rule_id) : null;
+  if (!patterns.length) {
+    if (existing?.enabled) await existing.edit({ enabled: false, reason: 'No protected members remain' });
+    return;
+  }
+  const options = {
+    name: 'Ping protection',
+    eventType: AutoModerationRuleEventType.MessageSend,
+    triggerMetadata: { keywordFilter: [], regexPatterns: patterns },
+    actions: [{ type: AutoModerationActionType.BlockMessage, metadata: { customMessage: "This member cannot be pinged." } }],
+    enabled: true,
+    reason: 'Sync protected members',
+  };
+  const rule = existing ? await existing.edit(options) : await guild.autoModerationRules.create({
+    ...options, triggerType: AutoModerationRuleTriggerType.Keyword,
+  });
+  db().prepare('INSERT OR REPLACE INTO ping_protection_native_rules (guild_id, rule_id) VALUES (?, ?)').run(guild.id, rule.id);
+}
+
+export async function restoreNativePingProtection(guild) {
+  return withProtectionLock(guild.id, async () => {
+    const ids = getProtectedMemberIds(guild.id);
+    if (!ids.size && !db().prepare('SELECT rule_id FROM ping_protection_native_rules WHERE guild_id = ?').get(guild.id)) return;
+    await syncNativePingRule(guild, ids);
+    await removeLegacyPingProtectionRules(guild);
+  });
+}
+
 async function changePingProtection(guild, userId, action, actorTag) {
+  return withProtectionLock(guild.id, () => changePingProtectionLocked(guild, userId, action, actorTag));
+}
+
+async function changePingProtectionLocked(guild, userId, action, actorTag) {
   if (userId === guild.client.user.id) return 'The bot cannot be added to the ping protection list.';
   const exists = db().prepare('SELECT user_id FROM protected_members WHERE guild_id = ? AND user_id = ?').get(guild.id, userId);
   if (['protect', 'set'].includes(action.toLowerCase())) {
     if (exists) return 'That member is already ping-protected.';
     const targetMember = await guild.members.fetch(userId).catch(() => null);
     if (!targetMember) return 'That member must be in this server to enable ping protection.';
+    const ids = getProtectedMemberIds(guild.id);
+    ids.add(userId);
+    try { await syncNativePingRule(guild, ids); }
+    catch (error) {
+      console.error('Could not update AutoMod ping protection.', error.code ?? error.message);
+      return 'Could not enable protection. Check the bot’s Manage Server permission and available AutoMod rule slots.';
+    }
     db().prepare('INSERT OR IGNORE INTO protected_members (guild_id, user_id) VALUES (?, ?)').run(guild.id, userId);
-    return 'That member is now ping-protected. Messages that mention them will be deleted and warned; three violations result in a 1-day timeout.';
+    return 'That member is now ping-protected by Discord AutoMod.';
   } else {
+    if (!exists) return 'That member was not ping-protected.';
+    const ids = getProtectedMemberIds(guild.id);
+    ids.delete(userId);
+    try { await syncNativePingRule(guild, ids); }
+    catch (error) {
+      console.error('Could not update AutoMod ping protection.', error.code ?? error.message);
+      return 'Could not remove protection. Check the bot’s Manage Server permission.';
+    }
     db().prepare('DELETE FROM protected_members WHERE guild_id = ? AND user_id = ?').run(guild.id, userId);
     return exists ? `<@${userId}> can be pinged again.` : 'That member was not ping-protected.';
   }
@@ -356,7 +439,7 @@ export async function handlePingProtectionCommand(message) {
     return true;
   }
   const [, action, userId] = match;
-  const result = await changePingProtection(message.guild, userId, action === 'set' ? 'protect' : 'remove', message.author.tag);
+  const result = await changePingProtection(message.guild, userId, action.toLowerCase() === 'set' ? 'protect' : 'remove', message.author.tag);
   await message.reply({ content: result, allowedMentions: { parse: [], repliedUser: false } });
   return true;
 }
@@ -369,8 +452,9 @@ export async function handlePingProtectionInteraction(interaction) {
   }
   const action = interaction.options.getSubcommand();
   const user = interaction.options.getUser('member', true);
+  await interaction.deferReply({ flags: MessageFlags.Ephemeral });
   const result = await changePingProtection(interaction.guild, user.id, action, interaction.user.tag);
-  await interaction.reply({ content: result, flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } });
+  await interaction.editReply({ content: result, allowedMentions: { parse: [] } });
   return true;
 }
 
@@ -379,30 +463,41 @@ export async function handleProtectedMemberMention(message) {
   const protectedIds = db().prepare('SELECT user_id FROM protected_members WHERE guild_id = ?').all(message.guildId).map((row) => row.user_id);
   const targetId = protectedIds.find((id) => message.mentions.users.has(id));
   if (!targetId) return false;
-  const strikes = db().prepare(`INSERT INTO ping_protection_strikes (guild_id, user_id, count) VALUES (?, ?, 1)
-    ON CONFLICT(guild_id, user_id) DO UPDATE SET count = count + 1 RETURNING count`).get(message.guildId, message.author.id).count;
   await message.delete().catch((error) => {
     console.error('Could not delete a ping-protected message. Check Manage Messages permission.', error.code ?? error.message ?? '');
   });
+  await warnPingProtection(message.guild, message.channel, message.author.id, message.member);
+  return true;
+}
+
+export async function handleNativePingProtection(execution) {
+  if (execution.action.type !== AutoModerationActionType.BlockMessage) return;
+  const saved = db().prepare('SELECT rule_id FROM ping_protection_native_rules WHERE guild_id = ?').get(execution.guild.id);
+  if (saved?.rule_id !== execution.ruleId || !execution.channel?.isTextBased()) return;
+  await warnPingProtection(execution.guild, execution.channel, execution.userId, execution.member);
+}
+
+async function warnPingProtection(guild, channel, userId, member) {
+  const strikes = db().prepare(`INSERT INTO ping_protection_strikes (guild_id, user_id, count) VALUES (?, ?, 1)
+    ON CONFLICT(guild_id, user_id) DO UPDATE SET count = count + 1 RETURNING count`).get(guild.id, userId).count;
   let warning;
   if (strikes < 3) {
     warning = strikes === 1
-      ? `🚫 <@${message.author.id}> You can't ping protected members. This is warning 1/3.`
-      : `🚫 <@${message.author.id}> You can't ping protected members. This is warning 2/3. Another violation will result in a 1-day timeout.`;
+      ? `🚫 <@${userId}> You can't ping protected members. This is warning 1/3.`
+      : `🚫 <@${userId}> You can't ping protected members. This is warning 2/3. Another violation will result in a 1-day timeout.`;
   } else {
-    const member = message.member ?? await message.guild.members.fetch(message.author.id).catch(() => null);
+    member ??= await guild.members.fetch(userId).catch(() => null);
     try {
       if (!member) throw new Error('member unavailable');
       await member.timeout(24 * 60 * 60 * 1000, 'Third violation of ping protection');
-      warning = `🚫 <@${message.author.id}> You reached 3 ping-protection warnings and have been timed out for 1 day.`;
+      warning = `🚫 <@${userId}> You reached 3 ping-protection warnings and have been timed out for 1 day.`;
     } catch (error) {
       console.error('Could not apply the 1-day ping-protection timeout. Check Moderate Members permission and role hierarchy.', error.code ?? error.message ?? '');
-      warning = `🚫 <@${message.author.id}> You reached 3 ping-protection warnings, but I couldn't apply the 1-day timeout. Staff need to check my permissions and role position.`;
+      warning = `🚫 <@${userId}> You reached 3 ping-protection warnings, but I couldn't apply the 1-day timeout. Staff need to check my permissions and role position.`;
     }
   }
-  await message.channel.send({
+  await channel.send({
     content: warning,
-    allowedMentions: { users: [message.author.id] },
+    allowedMentions: { users: [userId] },
   }).catch((error) => console.error('Could not send ping-protection warning.', error.code ?? error.message ?? ''));
-  return true;
 }

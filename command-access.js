@@ -15,7 +15,7 @@ assign('staff', PermissionFlagsBits.ManageChannels, 'close closerequest rename a
 assign('high', PermissionFlagsBits.ManageChannels, 'lock unlock slowmode stickmsg stickremove');
 assign('high', PermissionFlagsBits.ManageMessages, 'pingprotect purge');
 assign('high', PermissionFlagsBits.ManageGuild, 'applicationpanel hideapply unhide multileaderboard');
-assign('admin', 0n, 'ban unban softban unsoftban kick xp xpfull setlevel removelevel pointpanel ticketpanel ping dailytoggle quickdroptoggle legit say paneladd idcheck editpanel basepost');
+assign('admin', 0n, 'ban unban softban unsoftban kick xp xpfull setlevel removelevel pointpanel ticketpanel ping dailytoggle quickdroptoggle legit say paneladd idcheck editpanel basepost automod');
 assign('spawner', 0n, 'configurespawner spawnerrules oi');
 assign('spawnermanager', 0n, 'spawner spawnerprice spawnerhide market taxboard forcetax taxremind stockboard stockcheck');
 assign('giveaway', PermissionFlagsBits.ManageGuild, 'giveaway dailygiveaway');
