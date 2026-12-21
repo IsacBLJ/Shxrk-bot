@@ -86,10 +86,23 @@ export function reportedStock(db, guild) {
 
 export function forceStockTotal(db, guild, key, quantity, actor) {
   if (!Number.isSafeInteger(quantity) || quantity < 0 || quantity > 10000000) throw new RangeError('Invalid stock quantity');
+  writeStockTotal(db, guild, key, quantity, actor);
+}
+
+function writeStockTotal(db, guild, key, quantity, actor) {
   const raw = db.prepare('SELECT COALESCE(SUM(quantity), 0) AS total FROM stock_inventory WHERE guild_id = ? AND key = ?').get(guild, key).total;
   db.prepare(`INSERT INTO stock_force_adjustments (guild_id, key, delta, updated_by, updated_at) VALUES (?, ?, ?, ?, ?)
     ON CONFLICT(guild_id, key) DO UPDATE SET delta = excluded.delta, updated_by = excluded.updated_by, updated_at = excluded.updated_at`)
     .run(guild, key, quantity - raw, actor, Date.now());
+}
+
+export function removeStockTotal(db, guild, key, amount, actor) {
+  if (!Number.isSafeInteger(amount) || amount < 1 || amount > 10000000) throw new RangeError('Invalid stock quantity');
+  const current = reportedStock(db, guild).get(key) ?? 0;
+  const removed = Math.min(current, amount);
+  const remaining = current - removed;
+  writeStockTotal(db, guild, key, remaining, actor);
+  return { removed, remaining };
 }
 
 export function saveMemberStock(db, guild, user, key, quantity, now = Date.now()) {

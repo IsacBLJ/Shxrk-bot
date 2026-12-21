@@ -6,7 +6,7 @@ import { hasBotAdminRole } from './admin-role.js';
 import { chartRanges } from './spawner-price-chart.js';
 import { observedPrices, renderSpawnerLineChart } from './spawner-line-chart.js';
 import { spawnerGuideCommand, handleSpawnerGuide } from './spawner-guide.js';
-import { stockCommands, initStockboard, handleStockInteraction, tickStockChecks, reportedStock, forceStockTotal, stockResetTime, stockChecksEnabled, setStockChecksEnabled, requestRemainingStock, recoverRemainingStockPrompts, stockBoardPanel,
+import { stockCommands, initStockboard, handleStockInteraction, tickStockChecks, reportedStock, forceStockTotal, removeStockTotal, stockResetTime, stockChecksEnabled, setStockChecksEnabled, requestRemainingStock, recoverRemainingStockPrompts, stockBoardPanel,
   sendTicketStockBoard, refreshTicketStockBoards, refreshStockBoards, removeLegacyTicketStockButtons } from './stockboard.js';
 import { getTicketLogChannels, tryClearTicketClaim } from './ticket-points.js';
 import { saveConfiguration } from './configuration-backup.js';
@@ -563,6 +563,9 @@ export const marketCommands = [
   ...stockCommands,
   new SlashCommandBuilder().setName('stockforce').setDescription('Set the total stock for a spawner type.')
     .addIntegerOption(o => o.setName('amount').setDescription('New total stock').setRequired(true).setMinValue(0).setMaxValue(10000000))
+    .addStringOption(namedTypeOption),
+  new SlashCommandBuilder().setName('stockremove').setDescription('Remove stock from a spawner type.')
+    .addIntegerOption(o => o.setName('amount').setDescription('Amount to remove').setRequired(true).setMinValue(1).setMaxValue(10000000))
     .addStringOption(namedTypeOption),
   taxBoardCommand,
   forceTaxCommand,
@@ -2119,6 +2122,26 @@ function tradeHistoryPanel(guild, target, owner, requestedPage = 0) {
 
 export async function handleSpawnerInteraction(i) {
   if (await handleSpawnerGuide(i)) return true;
+  if (i.isChatInputCommand() && i.commandName === 'stockremove') {
+    if (!i.guildId || !canManageSpawner(i.member, i.guildId)) {
+      await privateReply(i, { content: 'Only spawner managers or bot admins can remove stock.' }); return true;
+    }
+    seed(i.guildId);
+    const type = resolveSpawner(i.guildId, i.options.getString('type', true));
+    const amount = i.options.getInteger('amount', true);
+    if (!type || !Number.isSafeInteger(amount) || amount < 1 || amount > 10000000) {
+      await privateReply(i, { content: 'Choose a valid spawner and an amount from 1 to 10,000,000.' }); return true;
+    }
+    await i.deferReply({ flags: MessageFlags.Ephemeral });
+    const { removed, remaining } = removeStockTotal(db, i.guildId, type.key, amount, i.user.id);
+    const results = await Promise.allSettled([
+      refreshStockBoards(i.client, db, i.guildId, spawnerIcon), refreshMarketPanels(i.client, i.guildId), saveConfiguration(i.guild),
+    ]);
+    const failed = results.some(result => result.status === 'rejected');
+    await i.editReply('Removed **' + removed.toLocaleString('en-US') + '** **' + type.name + '** spawners. Remaining total: **' + remaining.toLocaleString('en-US') + '**.' +
+      (failed ? ' Some panel refreshes or the restart backup failed. Check the bot logs.' : ' Panels updated.'));
+    return true;
+  }
   if (i.isChatInputCommand() && i.commandName === 'stockforce') {
     if (!i.guildId || !canManageSpawner(i.member, i.guildId)) {
       await privateReply(i, { content: 'Only spawner managers or bot admins can set total stock.' }); return true;
@@ -2222,11 +2245,11 @@ export async function handleSpawnerInteraction(i) {
     }
     return true;
   }
-  if (i.isAutocomplete() && ['buy', 'sell', 'spawner', 'spawnerprice', 'spawnerhide', 'spawnercalc', 'pricehistory', 'stockforce'].includes(i.commandName)) {
+  if (i.isAutocomplete() && ['buy', 'sell', 'spawner', 'spawnerprice', 'spawnerhide', 'spawnercalc', 'pricehistory', 'stockforce', 'stockremove'].includes(i.commandName)) {
     if (!i.guildId) { await i.respond([]); return true; }
     seed(i.guildId);
     const input = String(i.options.getFocused()).toLowerCase();
-    await i.respond(types(i.guildId).filter(t => (['spawner', 'spawnerprice', 'stockforce'].includes(i.commandName) || !t.hidden) && (t.name.toLowerCase().includes(input) || t.key.includes(input)))
+    await i.respond(types(i.guildId).filter(t => (['spawner', 'spawnerprice', 'stockforce', 'stockremove'].includes(i.commandName) || !t.hidden) && (t.name.toLowerCase().includes(input) || t.key.includes(input)))
       .slice(0, 25).map(t => ({ name: t.name, value: t.key })));
     return true;
   }
