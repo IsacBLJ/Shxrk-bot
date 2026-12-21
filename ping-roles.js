@@ -253,7 +253,7 @@ export function pingRoleSetupContainer(guild, ownerId, page = 1, selection = nul
   return container;
 }
 
-function getPingRoleEmojiChoices(guild) {
+function getPingRoleEmojiChoices(guild, applicationEmojis = []) {
   const unicode = commonPingEmojis.map((emoji, index) => ({
     value: `u-${index}`,
     label: emoji,
@@ -269,20 +269,31 @@ function getPingRoleEmojiChoices(guild) {
       description: 'Custom server emoji',
       emoji: { id: emoji.id, name: emoji.name, animated: emoji.animated },
     }));
-  return [...unicode, ...custom];
+  const serverIds = new Set([...guild.emojis.cache.keys()]);
+  const application = [...applicationEmojis.values()]
+    .filter((emoji) => emoji.name && !serverIds.has(emoji.id))
+    .sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id))
+    .map((emoji) => ({
+      value: `a-${emoji.id}`,
+      label: emoji.name.slice(0, 100),
+      description: 'Bot application emoji',
+      emoji: { id: emoji.id, name: emoji.name, animated: emoji.animated },
+    }));
+  return [...unicode, ...custom, ...application];
 }
 const commonEmojiNames = ['announcement megaphone', 'gift present giveaway', 'money wings dollar', 'spider',
   'target bullseye', 'star', 'bell notification', 'controller gaming', 'party celebration', 'chat message',
   'music note', 'fire', 'check yes', 'heart love', 'glowing star'];
 
-export function searchPingRoleEmojis(guild, input) {
+export function searchPingRoleEmojis(guild, input, applicationEmojis = []) {
   const query = input.trim();
   if (!query) return [];
   const custom = customEmojiPattern.exec(query);
   const id = custom?.[1] ?? (/^\d{17,20}$/.test(query) ? query : null);
-  if (id) return getPingRoleEmojiChoices(guild).filter(choice => choice.value === 'c-' + id);
+  if (id) return getPingRoleEmojiChoices(guild, applicationEmojis)
+    .filter(choice => choice.value === 'c-' + id || choice.value === 'a-' + id);
   const term = query.replace(/^:+|:+$/g, '').toLowerCase();
-  return getPingRoleEmojiChoices(guild).filter(choice => {
+  return getPingRoleEmojiChoices(guild, applicationEmojis).filter(choice => {
     const unicodeIndex = choice.value.startsWith('u-') ? Number(choice.value.slice(2)) : -1;
     return choice.label.toLowerCase().includes(term) ||
       (unicodeIndex >= 0 && commonEmojiNames[unicodeIndex]?.includes(term));
@@ -324,7 +335,7 @@ export function getPingRoleEmojiPage(guild, page = 1) {
   };
 }
 
-function resolvePingRoleEmojiChoice(guild, value) {
+function resolvePingRoleEmojiChoice(guild, value, applicationEmojis = []) {
   const [type, identifier] = value.split('-');
   if (type === 'u') {
     const index = Number(identifier);
@@ -334,6 +345,7 @@ function resolvePingRoleEmojiChoice(guild, value) {
     const emoji = guild.emojis.cache.get(identifier);
     return emoji?.available ? emoji.toString() : null;
   }
+  if (type === 'a') return applicationEmojis.get?.(identifier)?.toString() ?? null;
   return null;
 }
 
@@ -371,11 +383,11 @@ function pingRoleEmojiPickerContainer(guild, ownerId, slot, page = 1) {
   return container;
 }
 
-function pingRoleEmojiSearchResults(guild, ownerId, slot, query) {
-  const matches = searchPingRoleEmojis(guild, query);
+function pingRoleEmojiSearchResults(guild, ownerId, slot, query, applicationEmojis) {
+  const matches = searchPingRoleEmojis(guild, query, applicationEmojis);
   const panel = new ContainerBuilder().setAccentColor(0xd4af37)
     .addTextDisplayComponents(new TextDisplayBuilder().setContent(
-      `## Emoji search · Place ${slot}\n${matches.length ? `${matches.length} match(es). Choose an emoji below.` : 'No matches. Try another name or paste the full emoji code.'}`));
+      `## Emoji search · Place ${slot}\n${matches.length ? `${matches.length} match(es). Choose an emoji below.` : 'No matches in this server or this bot application. Check the ID or use an emoji owned by this bot.'}`));
   if (matches.length) panel.addActionRowComponents(new ActionRowBuilder().addComponents(
     new StringSelectMenuBuilder().setCustomId(`pingrole-setup:emoji-select:${ownerId}:${slot}:1`)
       .setPlaceholder('Choose a matching emoji').addOptions(matches.slice(0, 25))));
@@ -469,7 +481,10 @@ export async function handlePingRoleSetupInteraction(interaction) {
     }
     if (action === 'emoji-search-save' && interaction.isModalSubmit()) {
       const query = interaction.fields.getTextInputValue('query');
-      await interaction.update({ components: [pingRoleEmojiSearchResults(interaction.guild, ownerId, slot, query)],
+      await interaction.deferUpdate();
+      await interaction.guild.emojis.fetch().catch(() => null);
+      const applicationEmojis = await interaction.client.application?.emojis.fetch().catch(() => null);
+      await interaction.editReply({ components: [pingRoleEmojiSearchResults(interaction.guild, ownerId, slot, query, applicationEmojis ?? [])],
         allowedMentions: { parse: [] } });
       return true;
     }
@@ -532,17 +547,24 @@ export async function handlePingRoleSetupInteraction(interaction) {
       await interaction.reply({ content: 'That role place no longer exists.', flags: MessageFlags.Ephemeral });
       return true;
     }
-    const emoji = resolvePingRoleEmojiChoice(interaction.guild, interaction.values[0]);
+    const value = interaction.values[0];
+    if (value.startsWith('a-')) await interaction.deferUpdate();
+    const applicationEmojis = interaction.client.application?.emojis.cache;
+    const emoji = resolvePingRoleEmojiChoice(interaction.guild, value, applicationEmojis);
     if (!emoji) {
-      await interaction.reply({ content: 'That emoji is no longer available. Reopen the emoji picker.', flags: MessageFlags.Ephemeral });
+      if (interaction.deferred) await interaction.followUp({ content: 'That emoji is no longer available. Search again.', flags: MessageFlags.Ephemeral });
+      else await interaction.reply({ content: 'That emoji is no longer available. Reopen the emoji picker.', flags: MessageFlags.Ephemeral });
       return true;
     }
     const token = randomUUID();
     pendingEmojiSelections.set(token, { guildId: interaction.guildId, ownerId, slot, emoji });
-    await interaction.update({
+    await (interaction.deferred ? interaction.editReply({
       components: [pingRoleEmojiPreviewContainer(ownerId, slot, token, emoji)],
       allowedMentions: { parse: [] },
-    });
+    }) : interaction.update({
+      components: [pingRoleEmojiPreviewContainer(ownerId, slot, token, emoji)],
+      allowedMentions: { parse: [] },
+    }));
     return true;
   }
   if (action === 'emoji-add' && interaction.isButton()) {
