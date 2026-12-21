@@ -48,7 +48,7 @@ function commandAccess(context, name) {
 
 const token = process.env.DISCORD_TOKEN?.trim();
 const serverId = process.env.DISCORD_SERVER_ID?.trim();
-const rankEnabled = process.env.CHAT_RANK_ENABLED === 'true';
+const rankEnabled = process.env.CHAT_RANK_ENABLED !== 'false';
 const guildMembersIntentEnabled = process.env.DISCORD_GUILD_MEMBERS_INTENT === 'true';
 const offlineInteractionTests = process.env.CONTROL_BOT_OFFLINE_TEST === '1';
 
@@ -98,7 +98,6 @@ const rankCommand = new SlashCommandBuilder()
 const xpCommand = new SlashCommandBuilder()
   .setName('xp')
   .setDescription('Manage a member’s activity XP.')
-  .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild)
   .addSubcommand((subcommand) => subcommand.setName('add').setDescription('Add XP to a member.')
     .addUserOption((option) => option.setName('member').setDescription('Member to change').setRequired(true))
     .addIntegerOption((option) => option.setName('amount').setDescription('Amount of XP to add').setRequired(true).setMinValue(1).setMaxValue(2_000_000_000)))
@@ -110,19 +109,16 @@ const xpCommand = new SlashCommandBuilder()
 const setLevelCommand = new SlashCommandBuilder()
   .setName('setlevel')
   .setDescription('Set a member’s level.')
-  .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild)
   .addUserOption((option) => option.setName('member').setDescription('Member to set').setRequired(true))
   .addIntegerOption((option) => option.setName('level').setDescription('Level from 0 to 100').setRequired(true).setMinValue(0).setMaxValue(100));
 const removeLevelCommand = new SlashCommandBuilder()
   .setName('removelevel')
   .setDescription('Remove levels from a member.')
-  .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild)
   .addUserOption((option) => option.setName('member').setDescription('Member to change').setRequired(true))
   .addIntegerOption((option) => option.setName('amount').setDescription('Number of levels to remove').setRequired(true).setMinValue(1).setMaxValue(100));
 const xpFullCommand = new SlashCommandBuilder()
   .setName('xpfull')
   .setDescription('Manage activity data for everyone.')
-  .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild)
   .addSubcommand((subcommand) => subcommand.setName('reset').setDescription('Reset all member activity data in this server.'));
 const activityLeaderboards = [
   new SlashCommandBuilder().setName('levelleaderboard').setDescription('View the level leaderboard.'),
@@ -953,8 +949,8 @@ client.on(Events.InteractionCreate, async (interaction) => {
     }
     if (interaction.commandName === xpCommand.name || interaction.commandName === setLevelCommand.name ||
         interaction.commandName === removeLevelCommand.name || interaction.commandName === xpFullCommand.name) {
-      if (!interaction.guild || !rankEnabled || !interaction.memberPermissions?.has(PermissionFlagsBits.ManageGuild)) {
-        await interaction.reply({ content: 'You need Manage Server permission and the level system must be enabled.', flags: MessageFlags.Ephemeral });
+      if (!interaction.guild || !rankEnabled || !canUseBotCommand(interaction.member, interaction.guildId, interaction.commandName)) {
+        await interaction.reply({ content: 'You need the bot admin role and the level system must be enabled.', flags: MessageFlags.Ephemeral });
         return;
       }
       if (interaction.commandName === xpFullCommand.name) {
