@@ -6,9 +6,10 @@ import { hasBotAdminRole } from './admin-role.js';
 import { chartRanges } from './spawner-price-chart.js';
 import { observedPrices, renderSpawnerLineChart } from './spawner-line-chart.js';
 import { spawnerGuideCommand, handleSpawnerGuide } from './spawner-guide.js';
-import { stockCommands, initStockboard, handleStockInteraction, tickStockChecks, reportedStock, stockResetTime, stockChecksEnabled, setStockChecksEnabled, requestRemainingStock, recoverRemainingStockPrompts, stockBoardPanel,
+import { stockCommands, initStockboard, handleStockInteraction, tickStockChecks, reportedStock, forceStockTotal, stockResetTime, stockChecksEnabled, setStockChecksEnabled, requestRemainingStock, recoverRemainingStockPrompts, stockBoardPanel,
   sendTicketStockBoard, refreshTicketStockBoards, refreshStockBoards, removeLegacyTicketStockButtons } from './stockboard.js';
 import { getTicketLogChannels, tryClearTicketClaim } from './ticket-points.js';
+import { saveConfiguration } from './configuration-backup.js';
 import { taxBoardCommand, forceTaxCommand, taxHistoryCommand, traderProfileCommand, taxRemindCommand,
   initSpawnerTax, handleSpawnerTaxInteraction, recordSpawnerTax, recoverSpawnerTax, refreshTaxBoards } from './spawner-tax.js';
 import { ActionRowBuilder, AttachmentBuilder, ButtonBuilder, ButtonStyle, ChannelSelectMenuBuilder, ChannelType, ContainerBuilder, EmbedBuilder,
@@ -450,7 +451,7 @@ function stockView(guild, key, page = 0) {
   page = Math.max(0, Math.min(Number(page) || 0, pages - 1));
   const lines = entries.slice(page * 20, page * 20 + 20).map(e => `<@${e.user_id}> · **${e.quantity}** · IGN: ${e.ign ?? 'Not set'}`);
   const panel = new ContainerBuilder().setAccentColor(0x20bd80).addTextDisplayComponents(new TextDisplayBuilder().setContent(
-    '## ' + (type?.name ?? key) + ' Stock\n**Total** · ' + entries.reduce((sum, e) => sum + e.quantity, 0).toLocaleString('en-US') +
+    '## ' + (type?.name ?? key) + ' Stock\n**Total** · ' + (reportedStock(db, guild).get(key) ?? 0).toLocaleString('en-US') +
     '\n' + (lines.join('\n') || 'No stock reported.') + (pages > 1 ? '\n-# Page ' + (page + 1) + '/' + pages : '')));
   if (pages > 1) panel.addActionRowComponents(row(
     button('market:stockpage:' + key + ':' + (page - 1), 'Previous', ButtonStyle.Secondary, page === 0),
@@ -560,6 +561,9 @@ export function spawnerRulesPanel() {
 export const marketCommands = [
   spawnerGuideCommand,
   ...stockCommands,
+  new SlashCommandBuilder().setName('stockforce').setDescription('Set the total stock for a spawner type.')
+    .addIntegerOption(o => o.setName('amount').setDescription('New total stock').setRequired(true).setMinValue(0).setMaxValue(10000000))
+    .addStringOption(namedTypeOption),
   taxBoardCommand,
   forceTaxCommand,
   taxHistoryCommand,
@@ -2115,6 +2119,26 @@ function tradeHistoryPanel(guild, target, owner, requestedPage = 0) {
 
 export async function handleSpawnerInteraction(i) {
   if (await handleSpawnerGuide(i)) return true;
+  if (i.isChatInputCommand() && i.commandName === 'stockforce') {
+    if (!i.guildId || !canManageSpawner(i.member, i.guildId)) {
+      await privateReply(i, { content: 'Only spawner managers or bot admins can set total stock.' }); return true;
+    }
+    seed(i.guildId);
+    const type = resolveSpawner(i.guildId, i.options.getString('type', true));
+    const amount = i.options.getInteger('amount', true);
+    if (!type || !Number.isSafeInteger(amount) || amount < 0 || amount > 10000000) {
+      await privateReply(i, { content: 'Choose a valid spawner and an amount from 0 to 10,000,000.' }); return true;
+    }
+    await i.deferReply({ flags: MessageFlags.Ephemeral });
+    forceStockTotal(db, i.guildId, type.key, amount, i.user.id);
+    const results = await Promise.allSettled([
+      refreshStockBoards(i.client, db, i.guildId, spawnerIcon), refreshMarketPanels(i.client, i.guildId), saveConfiguration(i.guild),
+    ]);
+    const failed = results.some(result => result.status === 'rejected');
+    await i.editReply('**' + type.name + '** total stock set to **' + amount.toLocaleString('en-US') + '**.' +
+      (failed ? ' Some panel refreshes or the restart backup failed. Check the bot logs.' : ' Panels updated.'));
+    return true;
+  }
   if (i.isChatInputCommand() && i.commandName === 'spawner' && i.options.getSubcommand() === 'stockpanel') {
     await postStockEditor(i); return true;
   }
@@ -2198,11 +2222,11 @@ export async function handleSpawnerInteraction(i) {
     }
     return true;
   }
-  if (i.isAutocomplete() && ['buy', 'sell', 'spawner', 'spawnerprice', 'spawnerhide', 'spawnercalc', 'pricehistory'].includes(i.commandName)) {
+  if (i.isAutocomplete() && ['buy', 'sell', 'spawner', 'spawnerprice', 'spawnerhide', 'spawnercalc', 'pricehistory', 'stockforce'].includes(i.commandName)) {
     if (!i.guildId) { await i.respond([]); return true; }
     seed(i.guildId);
     const input = String(i.options.getFocused()).toLowerCase();
-    await i.respond(types(i.guildId).filter(t => (['spawner', 'spawnerprice'].includes(i.commandName) || !t.hidden) && (t.name.toLowerCase().includes(input) || t.key.includes(input)))
+    await i.respond(types(i.guildId).filter(t => (['spawner', 'spawnerprice', 'stockforce'].includes(i.commandName) || !t.hidden) && (t.name.toLowerCase().includes(input) || t.key.includes(input)))
       .slice(0, 25).map(t => ({ name: t.name, value: t.key })));
     return true;
   }

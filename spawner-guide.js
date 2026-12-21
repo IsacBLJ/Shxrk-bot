@@ -44,6 +44,7 @@ Use amounts like ` + '`15m`, `1.5b`' + ` or ` + '`25k`' + `. The Sell price cann
   ['Stock', `## Stock and availability
 **/stockboard** · Post the team stock board in the current channel.
 **/stockcheck** · Send a stock check to Spawner Team and Trusted members now. This starts a new check and resets its next scheduled time.
+**/stockforce amount type** · Spawner managers and bot admins can set the total stock for a type. Existing member reports stay intact; the board shows an admin adjustment.
 
 The bot sends stock checks by DM every **24 hours**. Each member enters their own quantities and submits them. Leave unused types blank. Saved stock updates the public price panel and stock boards.
 

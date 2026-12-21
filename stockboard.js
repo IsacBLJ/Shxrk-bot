@@ -21,6 +21,8 @@ export function initStockboard(db) {
     CREATE TABLE IF NOT EXISTS stock_boards (guild_id TEXT NOT NULL, channel_id TEXT NOT NULL, message_id TEXT PRIMARY KEY);
     CREATE TABLE IF NOT EXISTS stock_inventory (guild_id TEXT NOT NULL, user_id TEXT NOT NULL, key TEXT NOT NULL,
       quantity INTEGER NOT NULL, updated_at INTEGER NOT NULL, PRIMARY KEY(guild_id, user_id, key));
+    CREATE TABLE IF NOT EXISTS stock_force_adjustments (guild_id TEXT NOT NULL, key TEXT NOT NULL,
+      delta INTEGER NOT NULL, updated_by TEXT NOT NULL, updated_at INTEGER NOT NULL, PRIMARY KEY(guild_id, key));
     CREATE TABLE IF NOT EXISTS stock_migrations (name TEXT PRIMARY KEY);
     CREATE TABLE IF NOT EXISTS stock_trade_prompts (guild_id TEXT NOT NULL, trade_id INTEGER NOT NULL,
       user_id TEXT NOT NULL, key TEXT NOT NULL, status TEXT NOT NULL, created_at INTEGER NOT NULL,
@@ -76,7 +78,18 @@ const groups = list => Array.from({ length: Math.ceil(list.length / 5) }, (_, n)
 
 export function reportedStock(db, guild) {
   const rows = db.prepare('SELECT key, SUM(quantity) AS quantity FROM stock_inventory WHERE guild_id = ? GROUP BY key').all(guild);
-  return new Map(rows.map(r => [r.key, r.quantity]));
+  const result = new Map(rows.map(r => [r.key, r.quantity]));
+  for (const { key, delta } of db.prepare('SELECT key, delta FROM stock_force_adjustments WHERE guild_id = ?').all(guild))
+    result.set(key, Math.max(0, (result.get(key) ?? 0) + delta));
+  return result;
+}
+
+export function forceStockTotal(db, guild, key, quantity, actor) {
+  if (!Number.isSafeInteger(quantity) || quantity < 0 || quantity > 10000000) throw new RangeError('Invalid stock quantity');
+  const raw = db.prepare('SELECT COALESCE(SUM(quantity), 0) AS total FROM stock_inventory WHERE guild_id = ? AND key = ?').get(guild, key).total;
+  db.prepare(`INSERT INTO stock_force_adjustments (guild_id, key, delta, updated_by, updated_at) VALUES (?, ?, ?, ?, ?)
+    ON CONFLICT(guild_id, key) DO UPDATE SET delta = excluded.delta, updated_by = excluded.updated_by, updated_at = excluded.updated_at`)
+    .run(guild, key, quantity - raw, actor, Date.now());
 }
 
 export function saveMemberStock(db, guild, user, key, quantity, now = Date.now()) {
@@ -84,6 +97,10 @@ export function saveMemberStock(db, guild, user, key, quantity, now = Date.now()
   db.prepare(`INSERT INTO stock_inventory (guild_id, user_id, key, quantity, updated_at) VALUES (?, ?, ?, ?, ?)
     ON CONFLICT(guild_id, user_id, key) DO UPDATE SET quantity = excluded.quantity, updated_at = excluded.updated_at`)
     .run(guild, user, key, quantity, now);
+  // Keep the published total nonnegative when a later member update reduces stock.
+  db.prepare(`UPDATE stock_force_adjustments SET delta = -(SELECT COALESCE(SUM(quantity), 0) FROM stock_inventory
+    WHERE guild_id = ? AND key = ?) WHERE guild_id = ? AND key = ? AND delta < -(SELECT COALESCE(SUM(quantity), 0)
+    FROM stock_inventory WHERE guild_id = ? AND key = ?)` ).run(guild, key, guild, key, guild, key);
 }
 function remainingPrompt(guild, trade, name) {
   return { flags: MessageFlags.IsComponentsV2, allowedMentions: noPings, components: [
@@ -264,7 +281,9 @@ export function ticketStockPanel(db, guild, key, icon = () => '📦', page = 0) 
   const entries = db.prepare(`SELECT s.user_id, s.quantity, i.ign FROM stock_inventory s
     LEFT JOIN spawner_staff_igns i ON i.guild_id = s.guild_id AND i.user_id = s.user_id
     WHERE s.guild_id = ? AND s.key = ? AND s.quantity > 0 ORDER BY s.quantity DESC, s.user_id`).all(guild, key);
-  const total = entries.reduce((sum, entry) => sum + entry.quantity, 0);
+  const rawTotal = entries.reduce((sum, entry) => sum + entry.quantity, 0);
+  const adjustment = db.prepare('SELECT delta FROM stock_force_adjustments WHERE guild_id = ? AND key = ?').get(guild, key)?.delta ?? 0;
+  const total = Math.max(0, rawTotal + adjustment);
   const pages = Math.max(1, Math.ceil(entries.length / TICKET_STOCK_PAGE));
   const current = Math.min(Math.max(0, page), pages - 1);
   const lines = entries.slice(current * TICKET_STOCK_PAGE, (current + 1) * TICKET_STOCK_PAGE)
@@ -272,6 +291,7 @@ export function ticketStockPanel(db, guild, key, icon = () => '📦', page = 0) 
   const content = '## ' + icon(guild, key) + ' ' + (type?.name ?? key) + ' Stockboard\n' +
     '**Total spawners in stock** · ' + total.toLocaleString('en-US') + '\n' +
     (lines.length ? lines.join('\n') : 'No stock has been reported for this spawner.') +
+    (adjustment ? '\n-# Admin adjustment · ' + (adjustment > 0 ? '+' : '') + adjustment.toLocaleString('en-US') : '') +
     (pages > 1 ? '\n-# Page ' + (current + 1) + '/' + pages : '');
   const panel = new ContainerBuilder().setAccentColor(0xd4af37).addTextDisplayComponents(new TextDisplayBuilder().setContent(content));
   if (pages > 1) panel.addActionRowComponents(row(
