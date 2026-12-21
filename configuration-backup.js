@@ -18,7 +18,7 @@ const tables = {
   'panel-brand': ['cleaned_guilds','red_panels_v1','gold_panels_v1','ticket_centers_v2'],
   'ping-roles': ['ping_role_places','ping_role_latest_panels','ping_role_manager_roles'],
   'server-automod': ['automod_settings','automod_rules'],
-  'spawner-market': ['market_settings','spawner_ticket_categories','market_panels','spawner_stock_editor_channels','spawner_stock_editor_messages','spawners','stock_inventory','stock_schedule','stock_boards','spawner_tax_boards'],
+  'spawner-market': ['market_settings','spawner_ticket_categories','market_panels','spawner_stock_editor_channels','spawner_stock_editor_messages','spawners','spawner_staff_igns','stock_inventory','stock_rounds','stock_schedule','stock_boards','stock_ticket_boards','stock_trade_prompts','spawner_tax_boards'],
   stickmsg: ['sticky_messages'],
   'staff-strikes': ['staff_settings','staff_log_channels','staff_log_disabled'],
   'ticket-points': ['ticket_settings','ticket_lock_settings','ticket_staff_roles','ticket_primary_staff_roles','ticket_staff_role_slots','ticket_primary_high_staff_roles','ticket_log_channels','ticket_destination_categories','ticket_support_reason_settings'],
@@ -67,7 +67,17 @@ export function configurationSnapshot(guildId) {
       assets[table] = { sql, rows: rows.map(row => ({ ...row, data: Buffer.from(row.data).toString('base64') })) };
     }
   }
-  return { version: 1, guildId, tables: result, assets };
+  const stockChecks = {};
+  const marketDb = connection('spawner-market');
+  if (marketDb && schema(marketDb, 'stock_rounds')) {
+    for (const table of ['stock_drafts', 'stock_submissions']) {
+      const sql = marketDb.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name=?").get(table)?.sql;
+      if (!sql) continue;
+      const rows = marketDb.prepare('SELECT s.* FROM "' + table + '" s JOIN stock_rounds r ON r.id=s.round_id WHERE r.guild_id=? ORDER BY s.rowid').all(guildId);
+      stockChecks[table] = { sql, rows };
+    }
+  }
+  return { version: 1, guildId, tables: result, assets, stockChecks };
 }
 export function restoreConfigurationSnapshot(guildId, snapshot) {
   if (snapshot?.version !== 1 || snapshot.guildId !== guildId || !snapshot.tables) throw new Error('Invalid configuration backup');
@@ -84,6 +94,12 @@ export function restoreConfigurationSnapshot(guildId, snapshot) {
     if (!entries.length) continue;
     const db = connection(name, true);
     db.exec('BEGIN IMMEDIATE');
+    if (name === 'spawner-market' && snapshot.stockChecks && schema(db, 'stock_rounds')) {
+      for (const table of ['stock_drafts', 'stock_submissions']) {
+        if (db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(table))
+          db.prepare('DELETE FROM "' + table + '" WHERE round_id IN (SELECT id FROM stock_rounds WHERE guild_id=?)').run(guildId);
+      }
+    }
     if (name === 'panel-add' && snapshot.assets && schema(db, 'saved_panels')) {
       for (const table of ['panel_assets', 'panel_asset_images']) {
         if (db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(table))
@@ -112,6 +128,21 @@ export function restoreConfigurationSnapshot(guildId, snapshot) {
           for (const row of asset.rows) {
             if (!db.prepare('SELECT 1 FROM saved_panels WHERE id=? AND guild_id=?').get(row.panel_id, guildId)) throw new Error('Invalid panel asset owner');
             insert.run(...columns.map(c => c === 'data' ? Buffer.from(row.data, 'base64') : row[c] ?? null));
+          }
+        }
+      }
+      if (name === 'spawner-market' && snapshot.stockChecks) {
+        for (const table of ['stock_drafts', 'stock_submissions']) {
+          const check = snapshot.stockChecks[table];
+          if (!check) continue;
+          if (!new RegExp('^CREATE TABLE (?:IF NOT EXISTS )?["` ]?' + table + '["` ]?\\s*\\(', 'i').test(check.sql) || !Array.isArray(check.rows))
+            throw new Error('Invalid stock check backup');
+          if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(table)) db.exec(check.sql);
+          const columns = db.prepare('PRAGMA table_info("' + table + '")').all().map(c => c.name);
+          const insert = db.prepare('INSERT INTO "' + table + '" (' + columns.map(c => '"' + c + '"').join(',') + ') VALUES (' + columns.map(() => '?').join(',') + ')');
+          for (const row of check.rows) {
+            if (!db.prepare('SELECT 1 FROM stock_rounds WHERE id=? AND guild_id=?').get(row.round_id, guildId)) throw new Error('Invalid stock check owner');
+            insert.run(...columns.map(c => row[c] ?? null));
           }
         }
       }
@@ -180,5 +211,6 @@ export function startConfigurationBackups(guild) {
   timer.unref();
   return timer;
 }
+
 
 

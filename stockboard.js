@@ -1,3 +1,4 @@
+import { saveConfiguration } from './configuration-backup.js';
 import { ActionRowBuilder, ButtonBuilder, ButtonStyle, ContainerBuilder, MessageFlags, ModalBuilder,
   SectionBuilder, SeparatorBuilder, SlashCommandBuilder, TextDisplayBuilder, TextInputBuilder, TextInputStyle } from 'discord.js';
 
@@ -48,6 +49,16 @@ const eligible = (member, role) => Boolean(member && !member.user.bot &&
 const row = (...buttons) => new ActionRowBuilder().addComponents(buttons);
 const button = (id, label, style = ButtonStyle.Secondary) => new ButtonBuilder().setCustomId(id).setLabel(label).setStyle(style);
 const reply = (i, content) => i.reply({ content, ...(i.guildId ? { flags: MessageFlags.Ephemeral } : {}), allowedMentions: noPings });
+async function backUpStock(interaction, guildId) {
+  try {
+    const guild = await interaction.client.guilds.fetch(guildId);
+    await saveConfiguration(guild);
+  } catch (error) {
+    console.error('Stock backup failed.', error.code ?? error.message);
+    if (interaction.followUp) await interaction.followUp({ content: 'Stock was saved on this host, but the restart backup failed. Ask an admin to check the bot configuration backup channel and permissions.',
+      flags: MessageFlags.Ephemeral }).catch(() => {});
+  }
+}
 const latest = (db, guild) => db.prepare('SELECT * FROM stock_rounds WHERE guild_id = ? ORDER BY id DESC LIMIT 1').get(guild);
 const groups = list => Array.from({ length: Math.ceil(list.length / 5) }, (_, n) => list.slice(n * 5, n * 5 + 5));
 
@@ -115,6 +126,7 @@ async function handleRemainingStock(i, db, icon, onChange) {
       db.exec('COMMIT');
     } catch (error) { db.exec('ROLLBACK'); throw error; }
     await reply(i, 'Your remaining stock was saved and the panel will update.');
+    await backUpStock(i, guildId);
     void refreshStockBoards(i.client, db, guildId, icon);
     if (onChange) void onChange();
     return true;
@@ -391,6 +403,7 @@ export async function handleStockInteraction(i, db, canManage, icon, onChange) {
       }
       saveMemberStock(db, guildId, i.user.id, key, Number(raw));
       await reply(i, 'Your ' + type.name + ' stock was saved as ' + Number(raw).toLocaleString('en-US') + '.');
+      await backUpStock(i, guildId);
       void refreshStockBoards(i.client, db, guildId, icon);
       if (onChange) void onChange();
       return true;
@@ -450,6 +463,7 @@ export async function handleStockInteraction(i, db, canManage, icon, onChange) {
     if (Number(raw) > 0) db.prepare('INSERT INTO stock_drafts VALUES (?, ?, ?, ?)').run(round, i.user.id, type.key, Number(raw));
     if (i.isFromMessage?.()) await i.update(stockCheckPanel(db, guildId, round, i.user.id));
     else await reply(i, 'Stock quantity saved.');
+    await backUpStock(i, guildId);
     return true;
   }
   if (action === 'open' && i.isButton()) {
@@ -499,9 +513,12 @@ export async function handleStockInteraction(i, db, canManage, icon, onChange) {
     } catch (error) { db.exec('ROLLBACK'); throw error; }
     if (i.message?.flags?.has(MessageFlags.IsComponentsV2)) await i.update(stockCheckPanel(db, guildId, round, i.user.id, true));
     else await reply(i, 'Your stock was submitted. Blank types count as zero.');
+    await backUpStock(i, guildId);
     void refreshStockBoards(i.client, db, guildId, icon);
     if (onChange) void onChange();
     return true;
   }
   await reply(i, 'This stock control is unavailable.'); return true;
 }
+
+
