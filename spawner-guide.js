@@ -106,6 +106,7 @@ const commandPages = [
 **@bot type wesell amount** · Set the panel’s Buy price.
 Use amounts like 15m or 1.5b. Price changes require the configured manager role or bot admin access.`],
   ['Stock and tax', `## Spawner commands · Stock and tax
+**/spawner stockpanel** · Post the live stock and price controls in this channel. Panels are sorted by lifetime ticket openings, most requested last.
 **/stockboard** · Post the team stock board.
 **/stockcheck** · Send a stock check now.
 **/taxboard** · Post outstanding tax balances.

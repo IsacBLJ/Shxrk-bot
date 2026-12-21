@@ -54,6 +54,9 @@ export async function postSpawnerPanelTemplate(channel, guild, template) {
 async function createMarketSpawnerTicket(guild, options) {
   const { createSpawnerOrderTicket } = await import('./tickets.js');
   const channel = await createSpawnerOrderTicket(guild, options);
+  db.prepare('INSERT OR IGNORE INTO spawner_ticket_activity (guild_id, key, channel_id, opened_at) VALUES (?, ?, ?, ?)')
+    .run(guild.id, options.key, channel.id, Date.now());
+  void refreshStockEditorPanels(guild.client, guild.id).catch(error => console.warn('Could not refresh stock panels.', error.code ?? error.message));
   try { await sendTicketStockBoard(db, guild.id, channel, options.key, spawnerIcon); }
   catch (error) { console.warn('Could not send ticket stockboard.', error.code ?? error.message); }
   return channel;
@@ -97,6 +100,17 @@ db.exec(`
   CREATE TABLE IF NOT EXISTS spawner_ticket_links (
     guild_id TEXT NOT NULL, key TEXT NOT NULL, channel_id TEXT NOT NULL,
     PRIMARY KEY (guild_id, key, channel_id)
+  );
+  CREATE TABLE IF NOT EXISTS spawner_ticket_activity (
+    guild_id TEXT NOT NULL, key TEXT NOT NULL, channel_id TEXT NOT NULL, opened_at INTEGER NOT NULL,
+    PRIMARY KEY (guild_id, channel_id)
+  );
+  CREATE TABLE IF NOT EXISTS spawner_stock_editor_channels (
+    guild_id TEXT NOT NULL, channel_id TEXT NOT NULL, PRIMARY KEY (guild_id, channel_id)
+  );
+  CREATE TABLE IF NOT EXISTS spawner_stock_editor_messages (
+    guild_id TEXT NOT NULL, channel_id TEXT NOT NULL, position INTEGER NOT NULL,
+    message_id TEXT NOT NULL, signature TEXT NOT NULL DEFAULT '', PRIMARY KEY (guild_id, channel_id, position)
   );
   CREATE TABLE IF NOT EXISTS market_order_posts (
     id INTEGER PRIMARY KEY AUTOINCREMENT, guild_id TEXT NOT NULL, kind TEXT NOT NULL,
@@ -176,6 +190,10 @@ db.exec(`CREATE TRIGGER IF NOT EXISTS market_post_created AFTER INSERT ON market
   WHEN NEW.status IN ('fulfilled', 'cancelled', 'filled') AND OLD.status NOT IN ('fulfilled', 'cancelled', 'filled') BEGIN
     UPDATE market_order_posts SET closed_at = unixepoch() * 1000 WHERE id = NEW.id;
   END;`);
+db.exec(`INSERT OR IGNORE INTO spawner_ticket_activity (guild_id, key, channel_id, opened_at)
+  SELECT guild_id, key, channel_id, 0 FROM spawner_ticket_links;
+  INSERT OR IGNORE INTO spawner_ticket_activity (guild_id, key, channel_id, opened_at)
+  SELECT guild_id, key, ticket_id, COALESCE(created_at, 0) FROM market_order_posts WHERE ticket_id IS NOT NULL;`);
 db.exec(`UPDATE market_order_posts SET customer_confirmed = 0
   WHERE status = 'claimed' AND customer_confirmed = 1
     AND NOT EXISTS (SELECT 1 FROM spawner_trade_ratings r WHERE r.trade_id = market_order_posts.id)`);
@@ -272,6 +290,94 @@ const button = (id, label, style = ButtonStyle.Secondary, disabled = false) => n
 const row = (...buttons) => new ActionRowBuilder().addComponents(buttons);
 const getType = (guild, key) => db.prepare('SELECT * FROM spawners WHERE guild_id = ? AND key = ?').get(guild, key);
 const types = guild => db.prepare('SELECT * FROM spawners WHERE guild_id = ? ORDER BY rowid').all(guild);
+export function sortSpawnerStockPanels(spawners, counts) {
+  return [...spawners].sort((a, b) => (counts.get(a.key) ?? 0) - (counts.get(b.key) ?? 0) || a.name.localeCompare(b.name));
+}
+function stockEditorTypes(guild) {
+  const counts = new Map(db.prepare('SELECT key, COUNT(*) AS count FROM spawner_ticket_activity WHERE guild_id = ? GROUP BY key')
+    .all(guild).map(row => [row.key, row.count]));
+  return sortSpawnerStockPanels(types(guild).filter(type => !type.hidden), counts);
+}
+export function stockEditorPanel(guild, type, stock) {
+  const panel = new ContainerBuilder().setAccentColor(0x20bd80)
+    .addTextDisplayComponents(new TextDisplayBuilder().setContent('## ' + spawnerIcon(guild, type.key) + ' ' + type.name +
+      '\n🛒 **Buy price:** ' + abbreviatedPrice(type.quick_buy) + '\n💰 **Sell price:** ' + abbreviatedPrice(type.quick_sell) +
+      '\n🔄 **Available for:** Buy & Sell'))
+    .addActionRowComponents(row(
+      button('market:stockview:' + type.key + ':0', 'Stock (' + stock + ')'),
+      button('market:stockedit:sell:' + type.key, 'Set Sell Price'),
+      button('market:stockedit:buy:' + type.key, 'Set Buy Price'),
+      button('market:stocktrade:' + type.key, 'Buy/Sell', ButtonStyle.Primary)));
+  return { flags: MessageFlags.IsComponentsV2, components: [panel], allowedMentions: noPings };
+}
+const stockEditorLocks = new Map();
+export function refreshStockEditorPanels(client, guild, force = false) {
+  if (!client) return Promise.resolve();
+  const previous = stockEditorLocks.get(guild) ?? Promise.resolve();
+  const task = previous.catch(() => {}).then(async () => {
+    const channels = db.prepare('SELECT channel_id FROM spawner_stock_editor_channels WHERE guild_id = ?').all(guild);
+    if (!channels.length) return;
+    const list = stockEditorTypes(guild), stock = reportedStock(db, guild);
+    for (const { channel_id: channelId } of channels) {
+      try {
+        const channel = await client.channels.fetch(channelId);
+        if (channel?.guildId !== guild || !channel.isSendable()) continue;
+        const slots = db.prepare('SELECT * FROM spawner_stock_editor_messages WHERE guild_id = ? AND channel_id = ? ORDER BY position')
+          .all(guild, channelId);
+        for (let position = 0; position < Math.max(list.length, slots.length); position++) {
+          const type = list[position], slot = slots[position];
+          const payload = type ? stockEditorPanel(guild, type, stock.get(type.key) ?? 0) : {
+            flags: MessageFlags.IsComponentsV2, components: [new ContainerBuilder().setAccentColor(0x20bd80)
+              .addTextDisplayComponents(new TextDisplayBuilder().setContent('Spawner unavailable.'))], allowedMentions: noPings,
+          };
+          const signature = JSON.stringify(payload);
+          if (!force && slot?.signature === signature) continue;
+          let message;
+          if (slot) {
+            try { message = await channel.messages.fetch(slot.message_id); }
+            catch (error) { if (error.code !== 10008) throw error; }
+          }
+          if (message) await message.edit(payload);
+          else message = await channel.send(payload);
+          db.prepare(`INSERT INTO spawner_stock_editor_messages VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT(guild_id, channel_id, position) DO UPDATE SET message_id = excluded.message_id, signature = excluded.signature`)
+            .run(guild, channelId, position, message.id, signature);
+        }
+      } catch (error) { console.warn('Could not refresh spawner stock panel.', error.code ?? error.message); }
+    }
+  });
+  stockEditorLocks.set(guild, task);
+  return task.finally(() => { if (stockEditorLocks.get(guild) === task) stockEditorLocks.delete(guild); });
+}
+async function postStockEditor(i) {
+  if (!i.guildId || !canManageSpawner(i.member, i.guildId)) {
+    await privateReply(i, { content: 'Only spawner managers or bot admins can post stock panels.' }); return;
+  }
+  await i.deferReply({ flags: MessageFlags.Ephemeral });
+  seed(i.guildId);
+  db.prepare('INSERT OR IGNORE INTO spawner_stock_editor_channels VALUES (?, ?)').run(i.guildId, i.channelId);
+  await refreshStockEditorPanels(i.client, i.guildId, true);
+  const count = db.prepare('SELECT COUNT(*) AS n FROM spawner_stock_editor_messages WHERE guild_id = ? AND channel_id = ?')
+    .get(i.guildId, i.channelId).n;
+  await i.editReply(count ? 'Stock panels saved in this channel · ' + count + ' panel(s).' :
+    'Could not post stock panels. Check my View Channel, Send Messages and Embed Links permissions.');
+}
+function stockView(guild, key, page = 0) {
+  const type = getType(guild, key);
+  const entries = db.prepare(`SELECT s.user_id, s.quantity, i.ign FROM stock_inventory s
+    LEFT JOIN spawner_staff_igns i ON i.guild_id = s.guild_id AND i.user_id = s.user_id
+    WHERE s.guild_id = ? AND s.key = ? AND s.quantity > 0 ORDER BY s.quantity DESC, s.user_id`).all(guild, key);
+  const pages = Math.max(1, Math.ceil(entries.length / 20));
+  page = Math.max(0, Math.min(Number(page) || 0, pages - 1));
+  const lines = entries.slice(page * 20, page * 20 + 20).map(e => `<@${e.user_id}> · **${e.quantity}** · IGN: ${e.ign ?? 'Not set'}`);
+  const panel = new ContainerBuilder().setAccentColor(0x20bd80).addTextDisplayComponents(new TextDisplayBuilder().setContent(
+    '## ' + (type?.name ?? key) + ' Stock\n**Total** · ' + entries.reduce((sum, e) => sum + e.quantity, 0).toLocaleString('en-US') +
+    '\n' + (lines.join('\n') || 'No stock reported.') + (pages > 1 ? '\n-# Page ' + (page + 1) + '/' + pages : '')));
+  if (pages > 1) panel.addActionRowComponents(row(
+    button('market:stockpage:' + key + ':' + (page - 1), 'Previous', ButtonStyle.Secondary, page === 0),
+    button('market:stockpage:' + key + ':' + (page + 1), 'Next', ButtonStyle.Secondary, page === pages - 1)));
+  return { flags: MessageFlags.IsComponentsV2, components: [panel], allowedMentions: noPings };
+}
 const spawnerRoles = guild => db.prepare('SELECT manager_role, primary_role, trusted_role, blacklist_role FROM market_settings WHERE guild_id = ?').get(guild) ?? {};
 const hasRole = (member, role) => Boolean(role && member?.roles?.cache?.has(role));
 async function isSpawnerBlacklisted(i) {
@@ -408,8 +514,9 @@ export const marketCommands = [
     .addStringOption(o => o.setName('sell-or-buy').setDescription('Are you selling to us or buying from us?').setRequired(true)
       .addChoices({ name: 'Sell (you sell to us – we pay you)', value: 'sell' },
         { name: 'Buy (you buy from us – you pay us)', value: 'buy' })),
-  new SlashCommandBuilder().setName('spawner').setDescription('Update spawner prices.')
+  new SlashCommandBuilder().setName('spawner').setDescription('Manage spawner prices and panels.')
     .addSubcommand(sub => sub.setName('cmds').setDescription('List spawner slash and prefix commands.'))
+    .addSubcommand(sub => sub.setName('stockpanel').setDescription('Post the live stock and price controls in this channel.'))
     .addSubcommand(sub => sub.setName('buy').setDescription('Set the Buy price on the spawner panel.')
       .addStringOption(namedTypeOption)
       .addStringOption(o => o.setName('price').setDescription('Price per spawner, e.g. 17m').setRequired(true)))
@@ -1760,6 +1867,9 @@ function tradeHistoryPanel(guild, target, owner, requestedPage = 0) {
 
 export async function handleSpawnerInteraction(i) {
   if (await handleSpawnerGuide(i)) return true;
+  if (i.isChatInputCommand() && i.commandName === 'spawner' && i.options.getSubcommand() === 'stockpanel') {
+    await postStockEditor(i); return true;
+  }
   if (await handleStockInteraction(i, db, canManageSpawner, spawnerIcon,
     () => refreshMarketPanels(i.client, i.guildId ?? i.customId?.split(':')[2]))) return true;
   if (await handleSpawnerTaxInteraction(i, db, canManageSpawner)) return true;
@@ -1900,6 +2010,45 @@ export async function handleSpawnerInteraction(i) {
   }
   if ((!i.isButton() && !i.isModalSubmit() && !i.isStringSelectMenu()) || !i.customId.startsWith('market:')) return false;
   const [, action, a, b, c, d] = i.customId.split(':');
+  if (['stockview', 'stockpage', 'stockedit', 'stockprice-save', 'stocktrade'].includes(action)) {
+    const key = action === 'stockedit' || action === 'stockprice-save' ? b : a;
+    const type = i.guildId && getType(i.guildId, key);
+    if (!type || type.hidden) { await privateReply(i, { content: 'This spawner is unavailable.' }); return true; }
+    if (action === 'stockview' && i.isButton()) {
+      await i.reply({ ...stockView(i.guildId, key), flags: MessageFlags.IsComponentsV2 | MessageFlags.Ephemeral }); return true;
+    }
+    if (action === 'stockpage' && i.isButton()) { await i.update(stockView(i.guildId, key, b)); return true; }
+    if (action === 'stocktrade' && i.isButton()) {
+      await i.reply({ flags: MessageFlags.IsComponentsV2 | MessageFlags.Ephemeral, allowedMentions: noPings,
+        components: [new ContainerBuilder().setAccentColor(0x20bd80)
+          .addTextDisplayComponents(new TextDisplayBuilder().setContent('## ' + type.name + '\nChoose Buy or Sell.'))
+          .addActionRowComponents(row(button('market:open:buy:' + key, 'Buy', ButtonStyle.Success),
+            button('market:open:sell:' + key, 'Sell', ButtonStyle.Danger)))] }); return true;
+    }
+    if (['stockedit', 'stockprice-save'].includes(action)) {
+      if (!['buy', 'sell'].includes(a) || !canManageSpawner(i.member, i.guildId)) {
+        await privateReply(i, { content: 'Only spawner managers or bot admins can change prices.' }); return true;
+      }
+      if (action === 'stockedit' && i.isButton()) {
+        await i.showModal(new ModalBuilder().setCustomId('market:stockprice-save:' + a + ':' + key)
+          .setTitle('Set ' + (a === 'buy' ? 'Buy' : 'Sell') + ' Price')
+          .addComponents(row(new TextInputBuilder().setCustomId('price').setLabel('Price per spawner')
+            .setStyle(TextInputStyle.Short).setRequired(true).setValue(String(type[a === 'buy' ? 'quick_buy' : 'quick_sell'])))));
+        return true;
+      }
+      if (action === 'stockprice-save' && i.isModalSubmit()) {
+        try {
+          const amount = setSpawnerPrice(i.guildId, type, a, i.fields.getTextInputValue('price'));
+          await logPriceChanges(i.client, i.guildId, type, i.user.id, [{ side: a === 'buy' ? 'Buy' : 'Sell',
+            old: type[a === 'buy' ? 'quick_buy' : 'quick_sell'], value: amount }]);
+          await privateReply(i, { content: type.name + ' · Price saved: ' + abbreviatedPrice(amount) });
+          void refreshMarketPanels(i.client, i.guildId);
+        } catch (error) { await privateReply(i, { content: error.message }); }
+        return true;
+      }
+    }
+    return false;
+  }
   if (['team-claim', 'team-unclaim'].includes(action) && i.isButton()) {
     const id = Number(a);
     const post = i.guildId && Number.isSafeInteger(id) && db.prepare(
@@ -2521,6 +2670,7 @@ async function notifyIdleClaims(client, guildId) {
   }
 }
 export async function refreshMarketPanels(client, guild) {
+  await refreshStockEditorPanels(client, guild);
   const panels = db.prepare('SELECT * FROM market_panels WHERE guild_id = ?').all(guild);
   for (const panel of panels) {
     try {
@@ -2597,6 +2747,7 @@ async function migrateSpawnerTeamTickets(client, guildId) {
 
 export function restoreSpawnerMarket(client, guild) {
   seed(guild);
+  void refreshStockEditorPanels(client, guild, true).catch(error => console.warn('Could not restore stock panels.', error.code ?? error.message));
   void refreshMarketPanels(client, guild);
   void refreshTicketStockBoards(client, db, guild, spawnerIcon);
   void refreshTaxBoards(client, db, guild);
