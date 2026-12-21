@@ -55,3 +55,18 @@ test('removing stock preserves reports, clamps to zero, and tracks later changes
     assert.throws(() => removeStockTotal(db, 'guild', 'skeleton', -1, 'admin'));
   } finally { db.close(); }
 });
+
+test('setting member stock replaces only the selected member and type', () => {
+  const db = new DatabaseSync(':memory:');
+  try {
+    initStockboard(db);
+    saveMemberStock(db, 'guild', 'a', 'skeleton', 12);
+    saveMemberStock(db, 'guild', 'b', 'skeleton', 8);
+    saveMemberStock(db, 'guild', 'a', 'zombie', 4);
+    saveMemberStock(db, 'guild', 'a', 'skeleton', 30);
+    assert.equal(reportedStock(db, 'guild').get('skeleton'), 38);
+    assert.equal(reportedStock(db, 'guild').get('zombie'), 4);
+    saveMemberStock(db, 'guild', 'a', 'skeleton', 0);
+    assert.equal(reportedStock(db, 'guild').get('skeleton'), 8);
+  } finally { db.close(); }
+});

@@ -6,7 +6,7 @@ import { hasBotAdminRole } from './admin-role.js';
 import { chartRanges } from './spawner-price-chart.js';
 import { observedPrices, renderSpawnerLineChart } from './spawner-line-chart.js';
 import { spawnerGuideCommand, handleSpawnerGuide } from './spawner-guide.js';
-import { stockCommands, initStockboard, handleStockInteraction, tickStockChecks, reportedStock, forceStockTotal, removeStockTotal, sendTargetedStockCheck, stockResetTime, stockChecksEnabled, setStockChecksEnabled, requestRemainingStock, recoverRemainingStockPrompts, stockBoardPanel,
+import { stockCommands, initStockboard, handleStockInteraction, tickStockChecks, reportedStock, saveMemberStock, forceStockTotal, removeStockTotal, sendTargetedStockCheck, stockResetTime, stockChecksEnabled, setStockChecksEnabled, requestRemainingStock, recoverRemainingStockPrompts, stockBoardPanel,
   sendTicketStockBoard, refreshTicketStockBoards, refreshStockBoards, removeLegacyTicketStockButtons } from './stockboard.js';
 import { getTicketLogChannels, tryClearTicketClaim } from './ticket-points.js';
 import { saveConfiguration } from './configuration-backup.js';
@@ -562,9 +562,10 @@ export const marketCommands = [
   spawnerGuideCommand,
   ...stockCommands,
   new SlashCommandBuilder().setName('stockforce').setDescription('Manage spawner stock and checks.')
-    .addSubcommand(s => s.setName('set').setDescription('Set the total stock for a spawner type.')
-      .addIntegerOption(o => o.setName('amount').setDescription('New total stock').setRequired(true).setMinValue(0).setMaxValue(10000000))
-      .addStringOption(namedTypeOption))
+    .addSubcommand(s => s.setName('set').setDescription('Set stock for a member or the whole team.')
+      .addIntegerOption(o => o.setName('amount').setDescription('New stock amount').setRequired(true).setMinValue(0).setMaxValue(10000000))
+      .addStringOption(namedTypeOption)
+      .addUserOption(o => o.setName('member').setDescription('Whose stock to set. Leave blank to set the team total.')))
     .addSubcommand(s => {
       s.setName('check').setDescription('Send a stock check to selected staff members.');
       for (let n = 1; n <= 5; n++) s.addUserOption(o => o.setName(n === 1 ? 'member' : 'member' + n)
@@ -2167,7 +2168,7 @@ export async function handleSpawnerInteraction(i) {
   }
   if (i.isChatInputCommand() && i.commandName === 'stockforce') {
     if (!i.guildId || !canManageSpawner(i.member, i.guildId)) {
-      await privateReply(i, { content: 'Only spawner managers or bot admins can set total stock.' }); return true;
+      await privateReply(i, { content: 'Only spawner managers or bot admins can set stock.' }); return true;
     }
     seed(i.guildId);
     const type = resolveSpawner(i.guildId, i.options.getString('type', true));
@@ -2176,12 +2177,22 @@ export async function handleSpawnerInteraction(i) {
       await privateReply(i, { content: 'Choose a valid spawner and an amount from 0 to 10,000,000.' }); return true;
     }
     await i.deferReply({ flags: MessageFlags.Ephemeral });
-    forceStockTotal(db, i.guildId, type.key, amount, i.user.id);
+    const target = i.options.getUser('member');
+    if (target) {
+      const member = await i.guild.members.fetch(target.id).catch(() => null);
+      if (!member || target.bot) {
+        await i.editReply('Choose a non-bot member of this server.'); return true;
+      }
+      saveMemberStock(db, i.guildId, target.id, type.key, amount);
+    } else {
+      forceStockTotal(db, i.guildId, type.key, amount, i.user.id);
+    }
     const results = await Promise.allSettled([
       refreshStockBoards(i.client, db, i.guildId, spawnerIcon), refreshMarketPanels(i.client, i.guildId), saveConfiguration(i.guild),
     ]);
     const failed = results.some(result => result.status === 'rejected');
-    await i.editReply('**' + type.name + '** total stock set to **' + amount.toLocaleString('en-US') + '**.' +
+    const scope = target ? 'stock for <@' + target.id + '>' : 'total stock';
+    await i.editReply('**' + type.name + '** ' + scope + ' set to **' + amount.toLocaleString('en-US') + '**.' +
       (failed ? ' Some panel refreshes or the restart backup failed. Check the bot logs.' : ' Panels updated.'));
     return true;
   }
