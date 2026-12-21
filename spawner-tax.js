@@ -79,17 +79,17 @@ export function spawnerTaxAmount(quantity) {
 
 export function recordSpawnerTax(db, post) {
   const staff = post.trade_staff_id ?? post.claimed_by;
-  if (post.kind !== 'team' || !staff || staff === post.user_id) return false;
+  if (!['team', 'trusted'].includes(post.kind) || !staff || staff === post.user_id) return false;
   const result = db.prepare('INSERT OR IGNORE INTO spawner_tax_entries (guild_id, trade_id, user_id, quantity, amount, created_at) VALUES (?, ?, ?, ?, ?, ?)')
     .run(post.guild_id, post.id, staff, post.quantity, spawnerTaxAmount(post.quantity), Date.now());
   return Boolean(result.changes);
 }
 
-// Recover completed team trades that predate the tax ledger or were missed during a restart.
+// Recover completed team and trusted trades missed by the tax ledger.
 export function recoverSpawnerTax(db, guild) {
   if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'market_order_posts'").get()) return 0;
   const posts = db.prepare(`SELECT p.* FROM market_order_posts p
-    WHERE p.guild_id = ? AND p.kind = 'team' AND p.status = 'fulfilled'
+    WHERE p.guild_id = ? AND p.kind IN ('team', 'trusted') AND p.status = 'fulfilled'
       AND COALESCE(p.trade_staff_id, p.claimed_by) IS NOT NULL
       AND COALESCE(p.trade_staff_id, p.claimed_by) != p.user_id
       AND NOT EXISTS (SELECT 1 FROM spawner_tax_entries e WHERE e.guild_id = p.guild_id AND e.trade_id = p.id)`).all(guild);
