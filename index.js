@@ -32,6 +32,7 @@ import { calcCommand, handleCalcInteraction } from './calculator.js';
 import { ticketSearchCommand, handleTicketSearch } from './ticket-search.js';
 import { canUseBotCommand, commandRule, grantCommandPermissionView, prefixCommandName } from './command-access.js';
 import { roleAllCommand, handleRoleAll } from './role-all.js';
+import { roleRemoveCommand, handleRoleRemove } from './role-remove.js';
 import { clearLegitReactions, handleLegitInteraction, handleLegitReaction, legitCommands, processLegitVotes, removeLegitVotesForMember } from './legit.js';
 
 const configurationPrefixes = ['logs-config:', 'giveaway-config:', 'apply-config:', 'pingrole-setup:', 'wg:', 'privacy:',
@@ -708,7 +709,7 @@ client.once(Events.ClientReady, async (readyClient) => {
       ...activityLeaderboards, multiLeaderboard, myPoints, pointsLeaderboard, pointPanel,
       configureStaffRole, configureLevel, ticketLogs, moderationLogs, configureLogsCommand,
       configurePrivacy, slowmode,
-      adminRoleCommand(), roleAllCommand,
+      adminRoleCommand(), roleAllCommand, roleRemoveCommand,
       configureModerationCommand, ...moderationSlashCommands, searchMemberCommand,
       configureWelcomeGoodbye, configureWb, configurePingRole, pingRoles, setPing, editPing, applications, configureApply, applicationReviewCommand,
       hideApplication, unhideApplication, ticketPanel, ...ticketCommands, ...ticketDestinationCommands, ...legitCommands,
@@ -808,6 +809,7 @@ client.on(Events.InteractionCreate, async (interaction) => {
     }
     if (isConfiguration || interaction.customId?.startsWith('spawner-settings:')) formatConfigurationResponses(interaction);
     if (await handleRoleAll(interaction)) return;
+    if (await handleRoleRemove(interaction)) return;
     if (await handleConfigureLogs(interaction)) return;
     if (await handleBasePost(interaction)) return;
     if (await handlePanelManagement(interaction)) return;
