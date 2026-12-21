@@ -27,6 +27,9 @@ export function initStockboard(db) {
     CREATE TABLE IF NOT EXISTS stock_ticket_boards (guild_id TEXT NOT NULL, channel_id TEXT NOT NULL,
       message_id TEXT PRIMARY KEY, key TEXT NOT NULL, page INTEGER NOT NULL);
   `);
+  if (!db.prepare('PRAGMA table_info(stock_drafts)').all().some(column => column.name === 'edited_at')) {
+    db.exec('ALTER TABLE stock_drafts ADD COLUMN edited_at INTEGER NOT NULL DEFAULT 0');
+  }
   // Preserve the currently published round when upgrading an existing database.
   db.exec(`INSERT OR IGNORE INTO stock_inventory (guild_id, user_id, key, quantity, updated_at)
     SELECT r.guild_id, d.user_id, d.key, d.quantity, s.submitted FROM stock_drafts d
@@ -137,7 +140,7 @@ export function stockResetTime(db, guild) {
   return db.prepare('SELECT next_at FROM stock_schedule WHERE guild_id = ?').get(guild)?.next_at ?? null;
 }
 
-export function stockCheckPanel(db, guild, round, user, submitted = false) {
+export function stockCheckPanel(db, guild, round, user, submitted = false, newerStocks = 0) {
   const display = text => new TextDisplayBuilder().setContent(text);
   const panel = new ContainerBuilder().setAccentColor(0xd4af37)
     .addTextDisplayComponents(display('## Stock check\nSet your available quantity for each spawner you own.'))
@@ -154,7 +157,9 @@ export function stockCheckPanel(db, guild, round, user, submitted = false) {
   panel.addSeparatorComponents(new SeparatorBuilder().setDivider(true).setSpacing(1))
     .addActionRowComponents(row(button('stock:submit:' + guild + ':' + round, submitted ? 'Submitted' : 'Submit stock',
       ButtonStyle.Success).setDisabled(submitted || !list.length)))
-    .addTextDisplayComponents(display('-# ' + (submitted ? 'Your stock was submitted.' : 'Leave unfilled spawners at zero · Every 24 hours')));
+    .addTextDisplayComponents(display('-# ' + (submitted
+      ? 'Your stock was submitted.' + (newerStocks ? ' Kept ' + newerStocks + ' newer stock update(s).' : '')
+      : 'Leave unfilled spawners at zero · Every 24 hours')));
   return { flags: MessageFlags.IsComponentsV2, components: [panel], allowedMentions: noPings };
 }
 
@@ -459,8 +464,9 @@ export async function handleStockInteraction(i, db, canManage, icon, onChange) {
     if (raw && (!/^\d+$/.test(raw) || Number(raw) > 10000000)) {
       await reply(i, 'Enter a whole number from 0 to 10,000,000.'); return true;
     }
-    db.prepare('DELETE FROM stock_drafts WHERE round_id = ? AND user_id = ? AND key = ?').run(round, i.user.id, type.key);
-    if (Number(raw) > 0) db.prepare('INSERT INTO stock_drafts VALUES (?, ?, ?, ?)').run(round, i.user.id, type.key, Number(raw));
+    db.prepare(`INSERT INTO stock_drafts (round_id, user_id, key, quantity, edited_at) VALUES (?, ?, ?, ?, ?)
+      ON CONFLICT(round_id, user_id, key) DO UPDATE SET quantity=excluded.quantity, edited_at=excluded.edited_at`)
+      .run(round, i.user.id, type.key, Number(raw) || 0, Date.now());
     if (i.isFromMessage?.()) await i.update(stockCheckPanel(db, guildId, round, i.user.id));
     else await reply(i, 'Stock quantity saved.');
     await backUpStock(i, guildId);
@@ -493,8 +499,9 @@ export async function handleStockInteraction(i, db, canManage, icon, onChange) {
     db.exec('BEGIN IMMEDIATE');
     try {
       for (const value of values) {
-        db.prepare('DELETE FROM stock_drafts WHERE round_id = ? AND user_id = ? AND key = ?').run(round, i.user.id, value.key);
-        if (Number(value.raw) > 0) db.prepare('INSERT INTO stock_drafts VALUES (?, ?, ?, ?)').run(round, i.user.id, value.key, Number(value.raw));
+        db.prepare(`INSERT INTO stock_drafts (round_id, user_id, key, quantity, edited_at) VALUES (?, ?, ?, ?, ?)
+          ON CONFLICT(round_id, user_id, key) DO UPDATE SET quantity=excluded.quantity, edited_at=excluded.edited_at`)
+          .run(round, i.user.id, value.key, Number(value.raw) || 0, Date.now());
       }
       db.exec('COMMIT');
     } catch (error) { db.exec('ROLLBACK'); throw error; }
@@ -503,16 +510,27 @@ export async function handleStockInteraction(i, db, canManage, icon, onChange) {
     return true;
   }
   if (action === 'submit' && i.isButton()) {
+    let newerStocks = 0;
     db.exec('BEGIN IMMEDIATE');
     try {
       db.prepare('INSERT OR IGNORE INTO stock_submissions VALUES (?, ?, ?)').run(round, i.user.id, Date.now());
-      const quantities = new Map(db.prepare('SELECT key, quantity FROM stock_drafts WHERE round_id = ? AND user_id = ?')
-        .all(round, i.user.id).map(v => [v.key, v.quantity]));
-      for (const entry of list) saveMemberStock(db, guildId, i.user.id, entry.key, quantities.get(entry.key) ?? 0);
+      const quantities = new Map(db.prepare('SELECT key, quantity, edited_at FROM stock_drafts WHERE round_id = ? AND user_id = ?')
+        .all(round, i.user.id).map(v => [v.key, v]));
+      for (const entry of list) {
+        const currentStock = db.prepare('SELECT updated_at FROM stock_inventory WHERE guild_id = ? AND user_id = ? AND key = ?')
+          .get(guildId, i.user.id, entry.key);
+        // A stockboard or completed-trade update made after this check started is newer.
+        const draft = quantities.get(entry.key);
+        if (currentStock && currentStock.updated_at > current.started && currentStock.updated_at > (draft?.edited_at ?? 0)) {
+          newerStocks++; continue;
+        }
+        saveMemberStock(db, guildId, i.user.id, entry.key, draft?.quantity ?? 0);
+      }
       db.exec('COMMIT');
     } catch (error) { db.exec('ROLLBACK'); throw error; }
-    if (i.message?.flags?.has(MessageFlags.IsComponentsV2)) await i.update(stockCheckPanel(db, guildId, round, i.user.id, true));
-    else await reply(i, 'Your stock was submitted. Blank types count as zero.');
+    if (i.message?.flags?.has(MessageFlags.IsComponentsV2)) await i.update(stockCheckPanel(db, guildId, round, i.user.id, true, newerStocks));
+    else await reply(i, 'Your stock was submitted. Blank types count as zero.' +
+      (newerStocks ? ' Kept ' + newerStocks + ' newer stock update(s).' : ''));
     await backUpStock(i, guildId);
     void refreshStockBoards(i.client, db, guildId, icon);
     if (onChange) void onChange();
