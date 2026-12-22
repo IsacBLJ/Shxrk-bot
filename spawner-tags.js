@@ -89,12 +89,12 @@ async function panel(db, session, mode, page, notice, fetchBadge, manager) {
     .filter(t => t.tag.toLowerCase().includes(query.toLowerCase()))
     .sort((a,b) => a.tag.localeCompare(b.tag) || a.source.localeCompare(b.source));
   const removing = mode === 'remove';
-  const size = query ? 10 : 6;
+  const size = !removing && query ? 10 : 6;
   const pages = Math.ceil(items.length / size) || 1;
   page = Math.max(0, Math.min(page, pages - 1));
   const prefix = 'tagmod:' + key + ':';
   const button = (label, action, disabled = false) => ({ type: 2, style: 2, label, custom_id: prefix + action + ':' + label, disabled });
-  const dropdown = Boolean(query);
+  const dropdown = !removing && Boolean(query);
   const components = [];
   if (dropdown && items.length) components.push(row({
     type: 3, custom_id: prefix + mode + ':' + page + ':select',
@@ -115,7 +115,7 @@ async function panel(db, session, mode, page, notice, fetchBadge, manager) {
   tabs.components[removing ? 1 : 0].style = 1;
   tools.components[0].style = 1;
   const heading = removing ? 'Blocked tags' : 'Available tags';
-  const hint = removing ? (query ? 'Select a tag to unblock it.' : 'Press Remove to allow that tag again.')
+  const hint = removing ? 'Press Unblock to allow that tag again.'
     : query ? 'Select a tag to blacklist it.' : 'Press Blacklist to prevent members wearing that tag from opening new tickets.';
   const visible = items.slice(page * size, (page + 1) * size);
   const icons = select ? select.components[0].options : visible.map(() => ({}));
@@ -132,7 +132,7 @@ async function panel(db, session, mode, page, notice, fetchBadge, manager) {
       const icon = emoji ? '<:' + emoji.name + ':' + emoji.id + '> ' : '';
       const description = display(icon + '**' + t.tag.replace(/([*_~`|])/g, '\\$1') + '**  ·  ' + (t.count ?? 0) + ' wearing\n-# Server ID ' + t.source);
       return { type: 9, components: [description],
-        accessory: {type: 2, style: 4, label: removing ? 'Remove' : 'Blacklist',
+        accessory: {type: 2, style: removing ? 3 : 4, label: removing ? 'Unblock' : 'Blacklist',
           custom_id: prefix + mode + ':' + page + (removing ? ':unblock:' : ':block:') + t.source} };
     })),
     tools,
@@ -182,7 +182,7 @@ export async function handleTags(i, db, canManage, save, fetchBadge = loadBadge)
   } else {
     await i.deferUpdate();
     if (action === 'query') session.query = i.fields.getTextInputValue('query').trim();
-    if (action === 'Clear search') session.query = '';
+    if (['Clear search', 'Blocked', 'Available'].includes(action)) session.query = '';
     const source = action === (mode === 'remove' ? 'unblock' : 'block') ? target : i.values?.[0];
     if (source) {
       if (mode === 'add' && session.tags.has(source)) {

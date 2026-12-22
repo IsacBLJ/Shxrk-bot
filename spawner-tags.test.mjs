@@ -78,8 +78,8 @@ test('39 tags render unique control IDs on seven pages and the blocked list', as
   await click(target);
   assert.equal(view.filter(c=>c.label==='Blacklist').length,2);
   await click(view.find(c=>c.label==='Blocked'));
-  const remove = view.find(c=>c.label==='Remove');
-  assert.equal(remove.style,4);
+  const remove = view.find(c=>c.label==='Unblock');
+  assert.equal(remove.style,3);
   assert.equal(remove.custom_id.split(':').at(-1),target.custom_id.split(':').at(-1));
   await click(remove);
   assert.ok(view.every(c=>c.type===2));
@@ -119,15 +119,39 @@ test('search filters all pages and blocked tags without rescanning', async t => 
   await click(undefined,['30']);
   assert.ok(panel.every(c=>c.type===2));
   await click('Blocked');
-  assert.equal(badge(),'123');
+  assert.ok(JSON.stringify(payload).includes(':123>'));
   assert.equal(uploads,1);
   await search('zzz');
   assert.ok(panel.every(c=>c.type===2));
   await click('Clear search');
-  assert.equal(panel.filter(c=>c.label==='Remove').length,1);
+  assert.equal(panel.filter(c=>c.label==='Unblock').length,1);
   await click('Available');
   await search('a');
   assert.equal(badge(),undefined);
   assert.equal(panel[0].options.length,10);
   assert.equal(scans,1);
+});
+
+test('Blocked clears previous search, pages unworn tags and unblocks only the chosen server', async t => {
+  const db = new DatabaseSync(':memory:');
+  t.after(()=>db.close());
+  initTags(db);
+  for (let k=1;k<=7;k++) db.prepare('INSERT INTO spawner_tag_rules VALUES (?,?,?)').run('g',String(k),'TAG'+k);
+  let view, modal;
+  const base={id:'allrules',guildId:'g',guild:{id:'g',client:{rest:{get:async()=>[]}}},
+    user:{id:'manager'},isChatInputCommand:()=>true,commandName:'spawner',options:{getSubcommand:()=> 'automod'},
+    deferReply:async()=>{},deferUpdate:async()=>{},showModal:async m=>{modal=m;},editReply:async p=>{view=controls(p);}};
+  const run=e=>handleTags(e,db,()=>true,async()=>{});
+  const click=label=>run({...base,isChatInputCommand:()=>false,customId:view.find(c=>c.label===label).custom_id});
+  const buttons=()=>view.filter(c=>c.label==='Unblock');
+  await run(base);
+  await click('Search');
+  await run({...base,isChatInputCommand:()=>false,customId:modal.custom_id,fields:{getTextInputValue:()=> 'zzz'}});
+  await click('Blocked');
+  assert.equal(buttons().length,6);
+  await click('Next');
+  assert.equal(buttons().length,1);
+  await click('Unblock');
+  assert.equal(buttons().length,6);
+  assert.deepEqual(db.prepare('SELECT source FROM spawner_tag_rules ORDER BY source').all().map(r=>r.source),['1','2','3','4','5','6']);
 });
