@@ -82,6 +82,7 @@ test('search filters all pages and blocked tags without rescanning', async t => 
   let panel, modal, scans = 0;
   const members = Array.from({length:30}, (_,k) => ({user:user(String(k+1))}));
   members[29].user.primary_guild.tag = 'XS';
+  members[29].user.primary_guild.badge = 'abc';
   const base = {id:'search',guildId:'g',guild:{id:'g',client:{rest:{get:async()=>{ scans++; return members; }}}},
     user:{id:'manager'},commandName:'spawner',isChatInputCommand:()=>true,
     options:{getSubcommand:()=> 'automod'},deferReply:async()=>{},deferUpdate:async()=>{},
@@ -94,14 +95,21 @@ test('search filters all pages and blocked tags without rescanning', async t => 
   };
   await run(base);
   await search(' s ');
-  assert.deepEqual(panel[0].options.map(o=>o.value),['30']);
-  await click(undefined,['30']);
+  const badge = () => panel.find(c=>c.type===11)?.media.url;
+  assert.equal(badge(),'https://cdn.discordapp.com/guild-tag-badges/30/abc.png?size=64');
+  assert.ok(panel.find(c=>c.label==='Block').custom_id.endsWith(':30'));
+  await click('Block');
   assert.ok(panel.every(c=>c.type===2));
   await click('Blocked');
+  assert.ok(badge());
   assert.ok(panel.find(c=>c.label==='Remove').custom_id.endsWith(':30'));
   await search('zzz');
   assert.ok(panel.every(c=>c.type===2));
   await click('Clear search');
   assert.equal(panel.filter(c=>c.label==='Remove').length,1);
+  await click('Available');
+  await search('a');
+  assert.equal(badge(),undefined);
+  assert.equal(panel.filter(c=>c.label==='Block').length,4);
   assert.equal(scans,1);
 });

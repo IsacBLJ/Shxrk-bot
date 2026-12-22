@@ -1,5 +1,6 @@
-import { Routes, MessageFlags } from 'discord.js';
+import { CDN, Routes, MessageFlags } from 'discord.js';
 
+const cdn = new CDN();
 export const denial = 'Ur not allowed to make this ticket! Try find out why it says this on your own';
 export function initTags(db) {
   db.exec('CREATE TABLE IF NOT EXISTS spawner_tag_rules (guild_id TEXT NOT NULL, source TEXT NOT NULL, tag TEXT NOT NULL, PRIMARY KEY(guild_id,source))');
@@ -7,7 +8,7 @@ export function initTags(db) {
 export function displayed(user) {
   const p = user?.primary_guild;
   return p?.identity_enabled === true && p.identity_guild_id && p.tag
-    ? { source: p.identity_guild_id, tag: p.tag } : null;
+    ? { source: p.identity_guild_id, tag: p.tag, badge: p.badge ?? null } : null;
 }
 const rules = (db, guild) => db.prepare('SELECT source, tag FROM spawner_tag_rules WHERE guild_id=?').all(guild);
 export async function allowed(db, guild, id) {
@@ -54,13 +55,13 @@ function panel(db, session, mode, page, notice) {
     .filter(t => t.tag.toLowerCase().includes(query.toLowerCase()))
     .sort((a,b) => a.tag.localeCompare(b.tag) || a.source.localeCompare(b.source));
   const removing = mode === 'remove';
-  const size = removing ? 6 : 25;
+  const size = query ? 4 : removing ? 6 : 25;
   const pages = Math.ceil(items.length / size) || 1;
   page = Math.max(0, Math.min(page, pages - 1));
   const prefix = 'tagmod:' + key + ':';
   const button = (label, action, disabled = false) => ({ type: 2, style: 2, label, custom_id: prefix + action + ':' + label, disabled });
   const components = [];
-  if (!removing && items.length) components.push(row({
+  if (!query && !removing && items.length) components.push(row({
     type: 3, custom_id: prefix + mode + ':' + page + ':select',
     placeholder: 'Select a tag to block',
     options: items.slice(page * size, (page + 1) * size).map(t => ({
@@ -74,12 +75,13 @@ function panel(db, session, mode, page, notice) {
   components.push(row(button('Search', mode + ':0'), button('Clear search', mode + ':0', !query)));
   const display = content => ({ type: 10, content });
   const separator = { type: 14, divider: true, spacing: 1 };
-  const select = !removing && items.length ? components.shift() : null;
+  const select = !query && !removing && items.length ? components.shift() : null;
   const [tabs, tools] = components;
   tabs.components[removing ? 1 : 0].style = 1;
   tools.components[0].style = 1;
   const heading = removing ? 'Blocked tags' : 'Available tags';
   const hint = removing ? 'Press Remove to allow that tag again.'
+    : query ? 'Press Block to prevent new tickets from members wearing that tag.'
     : 'Select a tag to block its members from opening new spawner tickets.';
   const lines = [
     display('## 🛡️ Spawner AutoMod\n**' + tags.size + '** tags detected  ·  **' + blocked.length + '** blocked'),
@@ -88,11 +90,16 @@ function panel(db, session, mode, page, notice) {
       (query ? 'Search results for **' + query.replace(/[\x60*_~|<>]/g, '') + '**\n' : '') +
       (items.length ? hint : query ? 'No matches. Clear search or try another letter.' :
         removing ? 'No tags are blocked.' : 'No available tags. Rescan to check again.')),
-    ...(select ? [select] : items.slice(page * size, (page + 1) * size).map(t => ({
-      type: 9,
-      components: [display('**' + t.tag.replace(/([*_~`|])/g, '\\$1') + '**  ·  ' + (t.count ?? 0) + ' wearing\n-# Server ID ' + t.source)],
-      accessory: { type: 2, style: 4, label: 'Remove', custom_id: prefix + 'remove:' + page + ':unblock:' + t.source },
-    }))),
+    ...(select ? [select] : items.slice(page * size, (page + 1) * size).flatMap(t => {
+      const description = display('**' + t.tag.replace(/([*_~`|])/g, '\\$1') + '**  ·  ' + (t.count ?? 0) + ' wearing\n-# Server ID ' + t.source);
+      const control = { type: 2, style: removing ? 4 : 1, label: removing ? 'Remove' : 'Block',
+        custom_id: prefix + mode + ':' + page + (removing ? ':unblock:' : ':block:') + t.source };
+      const section = { type: 9, components: [description] };
+      if (!query || !t.badge) return [{ ...section, accessory: control }];
+      // Discord sections accept just one accessory. Keep the action under its badge.
+      const url = cdn.guildTagBadge(t.source, t.badge, { extension: 'png', size: 64 });
+      return [{ ...section, accessory: { type: 11, media: { url }, description: t.tag + ' server tag badge' } }, row(control)];
+    })),
     tools,
     display('-# Page ' + (page + 1) + ' of ' + pages + ' · Search matches any part of a tag.'),
     separator,
@@ -141,7 +148,8 @@ export async function handleTags(i, db, canManage, save) {
     await i.deferUpdate();
     if (action === 'query') session.query = i.fields.getTextInputValue('query').trim();
     if (action === 'Clear search') session.query = '';
-    const source = mode === 'remove' ? (action === 'unblock' ? target : null) : i.values?.[0];
+    const source = mode === 'remove' ? (action === 'unblock' ? target : null)
+      : action === 'block' ? target : i.values?.[0];
     if (source) {
       if (mode === 'add' && session.tags.has(source)) {
         db.prepare('INSERT OR IGNORE INTO spawner_tag_rules VALUES (?,?,?)').run(i.guildId, source, session.tags.get(source).tag);
