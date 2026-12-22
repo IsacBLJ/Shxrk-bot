@@ -70,11 +70,32 @@ function panel(db, session, mode, page, notice) {
     button('Previous', mode + ':' + (page-1), page === 0), button('Next', mode + ':' + (page+1), page === pages-1),
     button('Rescan', 'scan:0')));
   components.push(row(button('Search', mode + ':0'), button('Clear search', mode + ':0', !query)));
-  return { content: ['**Spawner AutoMod** · ' + tags.size + ' detected · ' + blocked.length + ' blocked',
-    'Rules follow the source server, even if it renames its tag.',
-    query && ('Search · ' + query + ' · ' + items.length + ' matches'),
-    (mode === 'add' ? 'Available' : 'Blocked') + ' · ' + (items.length ? 'Page ' + (page+1) + '/' + pages : 'None'), notice].filter(Boolean).join('\n'),
-    components, allowedMentions: { parse: [] } };
+  const removing = mode === 'remove';
+  const display = content => ({ type: 10, content });
+  const separator = { type: 14, divider: true, spacing: 1 };
+  const select = items.length ? components.shift() : null;
+  const [tabs, tools] = components;
+  tabs.components[removing ? 1 : 0].style = 1;
+  tools.components[0].style = 1;
+  const heading = removing ? 'Blocked tags' : 'Available tags';
+  const hint = removing ? 'Select a tag to allow its members to open tickets again.'
+    : 'Select a tag to block its members from opening new spawner tickets.';
+  const lines = [
+    display('## 🛡️ Spawner AutoMod\n**' + tags.size + '** tags detected  ·  **' + blocked.length + '** blocked'),
+    separator, tabs,
+    display('### ' + heading + '  ·  ' + items.length + '\n' +
+      (query ? 'Search results for **' + query.replace(/[\x60*_~|<>]/g, '') + '**\n' : '') +
+      (select ? hint : query ? 'No matches. Clear search or try another letter.' :
+        removing ? 'No tags are blocked.' : 'No available tags. Rescan to check again.')),
+    ...(select ? [select] : []),
+    tools,
+    display('-# Page ' + (page + 1) + ' of ' + pages + ' · Search matches any part of a tag.'),
+    separator,
+    display('-# Check the server ID when names match. Blocks stay with that server if its tag changes.'),
+  ];
+  if (notice) lines.push(display('**' + notice + '**'));
+  return { flags: MessageFlags.IsComponentsV2, allowedMentions: { parse: [] },
+    components: [{ type: 17, accent_color: removing ? 0xe87c54 : 0xd4af37, components: lines }] };
 }
 export async function handleTags(i, db, canManage, save) {
   const start = i.isChatInputCommand() && i.commandName === 'spawner' && i.options.getSubcommand() === 'automod';
@@ -108,7 +129,7 @@ export async function handleTags(i, db, canManage, save) {
       sessions.set(i.id, session);
       setTimeout(() => sessions.delete(i.id), 900000).unref();
     } catch {
-      await i.editReply({ content: 'Scan failed. Check Server Members Intent and retry /spawner automod. Existing rules are unchanged.', components: [] });
+      await i.editReply({ flags: MessageFlags.IsComponentsV2, components: [{ type: 10, content: 'Scan failed. Check Server Members Intent and retry /spawner automod. Existing rules are unchanged.' }] });
       return true;
     } finally { running.delete(i.guildId); }
   } else {

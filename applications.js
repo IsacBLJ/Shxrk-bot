@@ -8,7 +8,7 @@ import {
   TextDisplayBuilder, TextInputBuilder, TextInputStyle, ThumbnailBuilder,
 } from 'discord.js';
 import { getMessageCount } from './message-counts.js';
-import { applicationSummary, canUseApplicationReviewChannel, decidedApplicationSummary, isApplicationReviewer, isApplicationLogDisabled, getApplicationReviewChannel, saveApplicationContactChannel,
+import { applicationSummary, canUseApplicationReviewChannel, isApplicationReviewer, isApplicationLogDisabled, getApplicationReviewChannel, saveApplicationContactChannel,
   setApplicationReviewChannel, getApplicationDestinations, setApplicationDestination, ensureReviewDashboard, finishReviewEntry, getReviewEntry, refreshReviewDashboard, saveReviewEntry } from './application-review-ui.js';
 
 
@@ -987,7 +987,35 @@ async function submitApplication(interaction, guild, id, draft) {
   }
 }
 
+export function isCompletedReviewCard(message, botId) {
+  if (message.author?.id !== botId || message.components?.length !== 1) return false;
+  const [panel] = message.components;
+  if (panel.type !== 17 || panel.components?.length !== 1) return false;
+  const [text] = panel.components;
+  return text.type === 10 && /^### [^\n]+ (Staff|Builder|Loa) application\n<@\d+> · (Accepted|Denied) by <@\d+>$/.test(text.content);
+}
+
+async function clearCompletedReviews(guild) {
+  const id = getApplicationReviewChannel(guild.id);
+  if (!id) return;
+  const channel = await guild.channels.fetch(id);
+  if (!channel?.isTextBased()) return;
+  let before;
+  do {
+    const messages = await channel.messages.fetch({ limit: 100, before, cache: false });
+    before = messages.size === 100 ? messages.last().id : null;
+    for (const message of messages.values()) {
+      if (isCompletedReviewCard(message, guild.client.user.id)) {
+        await message.delete().catch(error => {
+          if (error.code !== 10008) console.warn('Review card removal failed', error.code);
+        });
+      }
+    }
+  } while (before);
+}
+
 export async function recoverApplicationReviewQueue(guild) {
+  void clearCompletedReviews(guild).catch(error => console.warn('Review cleanup failed', error.code));
   const channels = await guild.channels.fetch();
   for (const channel of channels.values()) {
     if (channel?.type !== ChannelType.GuildText || !channel.topic?.startsWith(applicationChannelTopicPrefix) ||
@@ -1152,18 +1180,19 @@ async function reviewDirectApplication(interaction, action, team, entry) {
     const questions = JSON.parse(entry.questions), answers = JSON.parse(entry.answers);
     const transcript = questions.map(([, question], n) => `${n + 1}. ${question}\n${answers[n] ?? ''}`).join('\n\n');
     await destination.send({
-      content: `**${forms[team].label} application ${action}**\nApplicant: <@${entry.applicant_id}>\nReviewed by: <@${interaction.user.id}>${reason ? `\nReason: ${reason}` : ''}\n${summary.url}`,
+      content: `**${forms[team].label} application ${action}**\nApplicant: <@${entry.applicant_id}>\nReviewed by: <@${interaction.user.id}>${reason ? `\nReason: ${reason}` : ''}\nSubmission: ${entry.id}`,
       embeds: [EmbedBuilder.from(JSON.parse(entry.embed_json))],
       files: [{ attachment: Buffer.from(transcript), name: `${team}-application-${entry.id}.txt` }],
       allowedMentions: { parse: [] }, nonce: entry.id, enforceNonce: true,
     });
     finishReviewEntry(entry.id, interaction.user.id, action);
-    await summary.edit(decidedApplicationSummary(getReviewEntry(entry.id))).catch(() => {});
+    const removed = summary.author.id === interaction.client.user.id &&
+      await summary.delete().then(() => true, error => error.code === 10008);
     await refreshReviewDashboard(interaction.client, interaction.guildId);
     const notified = await interaction.client.users.send(entry.applicant_id, {
       embeds: [applicationDecisionEmbed(action, team, interaction.user.id, reason)], allowedMentions: { parse: [] },
     }).then(() => true, () => false);
-    await interaction.editReply(`Application ${action}.${notified ? '' : ' I couldn’t DM the applicant.'}`);
+    await interaction.editReply(`Application ${action}.${removed ? '' : ' Could not remove the review card.'}${notified ? '' : ' I couldn’t DM the applicant.'}`);
   } catch (error) {
     console.error('Could not complete application decision.', error.code ?? error.message);
     if (interaction.deferred || interaction.replied) await interaction.editReply('Could not finish the decision. Check the decision channel before retrying.').catch(() => {});

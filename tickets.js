@@ -1005,7 +1005,7 @@ export async function createSpawnerOrderTicket(guild, { customerId, staffId, sup
       new ButtonBuilder().setCustomId(`market:trade-force-close:${orderId}`).setLabel('Force Close').setStyle(ButtonStyle.Danger)));
   try {
     await channel.send({ flags: MessageFlags.IsComponentsV2, components: [spawnerTradeSideLayout(panel.toJSON(), { side, quantity, price, name, icon, kind: route, id: orderId, trade_staff_id: staffId }) ?? panel],
-      allowedMentions: { parse: [], roles: pingSupport ? [supportRoleId] : [] } });
+      allowedMentions: { parse: [], users: [customerId], roles: pingSupport ? [supportRoleId] : [] } });
   } catch (error) { console.error('Could not send spawner ticket panel.', error.code ?? error.message); }
   if (ticketLogChannelId(guild.id, info.type)) {
     await logTicketEvent(channel, info, 'Ticket Opened', { id: staffId ?? customerId },

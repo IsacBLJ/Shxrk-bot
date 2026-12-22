@@ -3,6 +3,12 @@ import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { initTags, handleTags, allowed, scan, denial } from './spawner-tags.js';
 
+function controls(data) {
+  assert.equal(data.flags, 32768);
+  assert.equal(data.components[0].type, 17);
+  return data.components[0].components.filter(r=>r.type===1).flatMap(r=>r.components)
+    .sort((a,b)=>b.type-a.type);
+}
 const user = (source, enabled = true) => ({ id: '42', primary_guild: {
   identity_guild_id: source, identity_enabled: enabled, tag: 'ABC',
 } });
@@ -28,7 +34,7 @@ test('private manager panel adds and removes guild-specific rules and checks cur
   await run(i,false);
   assert.equal(replies,1);
   await run(i);
-  const select = {...i,isChatInputCommand:()=>false,customId:panel.components[0].components[0].custom_id,values:['1']};
+  const select = {...i,isChatInputCommand:()=>false,customId:controls(panel)[0].custom_id,values:['1']};
   await run({...select,user:{id:'other'}});
   assert.equal(replies,2);
   assert.equal(await allowed(db,guild,'42'),true);
@@ -52,7 +58,7 @@ test('39 tags render unique control IDs on both pages and the blocked list', asy
     user:{id:'manager'},commandName:'spawner',isChatInputCommand:()=>true,
     options:{getSubcommand:()=> 'automod'},deferReply:async()=>{},deferUpdate:async()=>{},
     editReply:async data=>{
-      view=data.components.flatMap(r=>r.components);
+      view=controls(data);
       assert.equal(new Set(view.map(c=>c.custom_id)).size,view.length);
     }};
   const run = e=>handleTags(e,db,()=>true,async()=>{});
@@ -78,7 +84,7 @@ test('search filters all pages and blocked tags without rescanning', async t => 
   const base = {id:'search',guildId:'g',guild:{id:'g',client:{rest:{get:async()=>{ scans++; return members; }}}},
     user:{id:'manager'},commandName:'spawner',isChatInputCommand:()=>true,
     options:{getSubcommand:()=> 'automod'},deferReply:async()=>{},deferUpdate:async()=>{},
-    showModal:async m=>{modal=m;}, editReply:async data=>{panel=data.components.flatMap(r=>r.components);}};
+    showModal:async m=>{modal=m;}, editReply:async data=>{panel=controls(data);}};
   const run = e=>handleTags(e,db,()=>true,async()=>{});
   const click = (label,values)=>run({...base,isChatInputCommand:()=>false,customId:panel.find(c=>c.label===label).custom_id,values});
   const search = async q=>{
