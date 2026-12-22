@@ -34,7 +34,7 @@ test('private manager panel adds and removes guild-specific rules and checks cur
   await run(i,false);
   assert.equal(replies,1);
   await run(i);
-  const select = {...i,isChatInputCommand:()=>false,customId:controls(panel)[0].custom_id,values:['1']};
+  const select = {...i,isChatInputCommand:()=>false,customId:controls(panel).find(c=>c.label==='Blacklist').custom_id};
   await run({...select,user:{id:'other'}});
   assert.equal(replies,2);
   assert.equal(await allowed(db,guild,'42'),true);
@@ -48,7 +48,7 @@ test('private manager panel adds and removes guild-specific rules and checks cur
   assert.equal(denial,'Ur not allowed to make this ticket! Try find out why it says this on your own');
 });
 
-test('39 tags render unique control IDs on both pages and the blocked list', async t => {
+test('39 tags render unique control IDs on seven pages and the blocked list', async t => {
   const db = new DatabaseSync(':memory:');
   t.after(() => db.close());
   initTags(db);
@@ -64,13 +64,23 @@ test('39 tags render unique control IDs on both pages and the blocked list', asy
   const run = e=>handleTags(e,db,()=>true,async()=>{},async()=>Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><circle cx="32" cy="32" r="30" fill="red"/></svg>'));
   const click = (c,values)=>run({...event,isChatInputCommand:()=>false,customId:c.custom_id,values});
   await run(event);
-  assert.equal(view[0].options.length,25);
-  await click(view.find(c=>c.label==='Next'));
-  assert.equal(view[0].options.length,14);
-  await click(view[0],[view[0].options[0].value]);
+  const ids = new Set();
+  for (let page=1; page<=7; page++) {
+    const buttons = view.filter(c=>c.label==='Blacklist');
+    assert.equal(buttons.length,page===7 ? 3 : 6);
+    for (const button of buttons) ids.add(button.custom_id.split(':').at(-1));
+    const next = view.find(c=>c.label==='Next');
+    assert.equal(next.disabled,page===7);
+    if (!next.disabled) await click(next);
+  }
+  assert.equal(ids.size,39);
+  const target = view.find(c=>c.label==='Blacklist');
+  await click(target);
+  assert.equal(view.filter(c=>c.label==='Blacklist').length,2);
   await click(view.find(c=>c.label==='Blocked'));
   const remove = view.find(c=>c.label==='Remove');
   assert.equal(remove.style,4);
+  assert.equal(remove.custom_id.split(':').at(-1),target.custom_id.split(':').at(-1));
   await click(remove);
   assert.ok(view.every(c=>c.type===2));
 });

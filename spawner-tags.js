@@ -54,7 +54,7 @@ async function loadBadge(t) {
   return Buffer.from(await result.arrayBuffer());
 }
 
-// Discord select options require emoji IDs. Only import badges on searched pages.
+// Discord select options require emoji IDs. Only import visible badges.
 let emojiQueue = Promise.resolve();
 async function decorate(options, visible, manager, fetchBadge) {
   if (!manager || !visible.some(t => t.badge)) return;
@@ -89,12 +89,12 @@ async function panel(db, session, mode, page, notice, fetchBadge, manager) {
     .filter(t => t.tag.toLowerCase().includes(query.toLowerCase()))
     .sort((a,b) => a.tag.localeCompare(b.tag) || a.source.localeCompare(b.source));
   const removing = mode === 'remove';
-  const size = query ? 10 : removing ? 6 : 25;
+  const size = query ? 10 : 6;
   const pages = Math.ceil(items.length / size) || 1;
   page = Math.max(0, Math.min(page, pages - 1));
   const prefix = 'tagmod:' + key + ':';
   const button = (label, action, disabled = false) => ({ type: 2, style: 2, label, custom_id: prefix + action + ':' + label, disabled });
-  const dropdown = !removing || Boolean(query);
+  const dropdown = Boolean(query);
   const components = [];
   if (dropdown && items.length) components.push(row({
     type: 3, custom_id: prefix + mode + ':' + page + ':select',
@@ -116,9 +116,10 @@ async function panel(db, session, mode, page, notice, fetchBadge, manager) {
   tools.components[0].style = 1;
   const heading = removing ? 'Blocked tags' : 'Available tags';
   const hint = removing ? (query ? 'Select a tag to unblock it.' : 'Press Remove to allow that tag again.')
-    : 'Select a tag to block its members from opening new spawner tickets.';
+    : query ? 'Select a tag to blacklist it.' : 'Press Blacklist to prevent members wearing that tag from opening new tickets.';
   const visible = items.slice(page * size, (page + 1) * size);
-  if (query && select) await decorate(select.components[0].options, visible, manager, fetchBadge);
+  const icons = select ? select.components[0].options : visible.map(() => ({}));
+  await decorate(icons, visible, manager, fetchBadge);
   const lines = [
     display('## 🛡️ Spawner AutoMod\n**' + tags.size + '** tags detected  ·  **' + blocked.length + '** blocked'),
     separator, tabs,
@@ -126,10 +127,13 @@ async function panel(db, session, mode, page, notice, fetchBadge, manager) {
       (query ? 'Search results for **' + query.replace(/[\x60*_~|<>]/g, '') + '**\n' : '') +
       (items.length ? hint : query ? 'No matches. Clear search or try another letter.' :
         removing ? 'No tags are blocked.' : 'No available tags. Rescan to check again.')),
-    ...(select ? [select] : visible.map(t => {
-      const description = display('**' + t.tag.replace(/([*_~`|])/g, '\\$1') + '**  ·  ' + (t.count ?? 0) + ' wearing\n-# Server ID ' + t.source);
+    ...(select ? [select] : visible.map((t, index) => {
+      const emoji = icons[index].emoji;
+      const icon = emoji ? '<:' + emoji.name + ':' + emoji.id + '> ' : '';
+      const description = display(icon + '**' + t.tag.replace(/([*_~`|])/g, '\\$1') + '**  ·  ' + (t.count ?? 0) + ' wearing\n-# Server ID ' + t.source);
       return { type: 9, components: [description],
-        accessory: {type: 2, style: 4, label: 'Remove', custom_id: prefix + 'remove:' + page + ':unblock:' + t.source} };
+        accessory: {type: 2, style: 4, label: removing ? 'Remove' : 'Blacklist',
+          custom_id: prefix + mode + ':' + page + (removing ? ':unblock:' : ':block:') + t.source} };
     })),
     tools,
     display('-# Page ' + (page + 1) + ' of ' + pages + ' · Search matches any part of a tag.'),
@@ -179,7 +183,7 @@ export async function handleTags(i, db, canManage, save, fetchBadge = loadBadge)
     await i.deferUpdate();
     if (action === 'query') session.query = i.fields.getTextInputValue('query').trim();
     if (action === 'Clear search') session.query = '';
-    const source = action === 'unblock' && mode === 'remove' ? target : i.values?.[0];
+    const source = action === (mode === 'remove' ? 'unblock' : 'block') ? target : i.values?.[0];
     if (source) {
       if (mode === 'add' && session.tags.has(source)) {
         db.prepare('INSERT OR IGNORE INTO spawner_tag_rules VALUES (?,?,?)').run(i.guildId, source, session.tags.get(source).tag);
