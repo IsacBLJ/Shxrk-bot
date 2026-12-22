@@ -6,7 +6,7 @@ import { initTags, handleTags, allowed, scan, denial } from './spawner-tags.js';
 function controls(data) {
   assert.equal(data.flags, 32768);
   assert.equal(data.components[0].type, 17);
-  return data.components[0].components.filter(r=>r.type===1).flatMap(r=>r.components)
+  return data.components[0].components.flatMap(r=>r.type===9 ? [r.accessory] : r.type===1 ? r.components : [])
     .sort((a,b)=>b.type-a.type);
 }
 const user = (source, enabled = true) => ({ id: '42', primary_guild: {
@@ -43,7 +43,7 @@ test('private manager panel adds and removes guild-specific rules and checks cur
   assert.equal(await allowed(db,{...guild,id:'other'},'42'),true);
   for (profile of [user('1',false),user('2'),{id:'42'}]) assert.equal(await allowed(db,guild,'42'),true);
   profile = user('1');
-  await run({...select,customId:'tagmod:session:remove:0'});
+  await run({...select,customId:'tagmod:session:remove:0:unblock:1'});
   assert.equal(await allowed(db,guild,'42'),true);
   assert.equal(denial,'Ur not allowed to make this ticket! Try find out why it says this on your own');
 });
@@ -69,8 +69,9 @@ test('39 tags render unique control IDs on both pages and the blocked list', asy
   assert.equal(view[0].options.length,14);
   await click(view[0],[view[0].options[0].value]);
   await click(view.find(c=>c.label==='Blocked'));
-  assert.equal(view[0].options.length,1);
-  await click(view[0],[view[0].options[0].value]);
+  const remove = view.find(c=>c.label==='Remove');
+  assert.equal(remove.style,4);
+  await click(remove);
   assert.ok(view.every(c=>c.type===2));
 });
 
@@ -97,10 +98,10 @@ test('search filters all pages and blocked tags without rescanning', async t => 
   await click(undefined,['30']);
   assert.ok(panel.every(c=>c.type===2));
   await click('Blocked');
-  assert.equal(panel[0].options[0].value,'30');
+  assert.ok(panel.find(c=>c.label==='Remove').custom_id.endsWith(':30'));
   await search('zzz');
   assert.ok(panel.every(c=>c.type===2));
   await click('Clear search');
-  assert.equal(panel[0].options.length,1);
+  assert.equal(panel.filter(c=>c.label==='Remove').length,1);
   assert.equal(scans,1);
 });

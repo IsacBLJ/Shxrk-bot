@@ -53,15 +53,17 @@ function panel(db, session, mode, page, notice) {
     : [...tags.values()].filter(t => !blocked.some(r => r.source === t.source)))
     .filter(t => t.tag.toLowerCase().includes(query.toLowerCase()))
     .sort((a,b) => a.tag.localeCompare(b.tag) || a.source.localeCompare(b.source));
-  const pages = Math.ceil(items.length / 25) || 1;
+  const removing = mode === 'remove';
+  const size = removing ? 6 : 25;
+  const pages = Math.ceil(items.length / size) || 1;
   page = Math.max(0, Math.min(page, pages - 1));
   const prefix = 'tagmod:' + key + ':';
   const button = (label, action, disabled = false) => ({ type: 2, style: 2, label, custom_id: prefix + action + ':' + label, disabled });
   const components = [];
-  if (items.length) components.push(row({
+  if (!removing && items.length) components.push(row({
     type: 3, custom_id: prefix + mode + ':' + page + ':select',
-    placeholder: mode === 'remove' ? 'Select a tag to unblock' : 'Select a tag to block',
-    options: items.slice(page * 25, page * 25 + 25).map(t => ({
+    placeholder: 'Select a tag to block',
+    options: items.slice(page * size, (page + 1) * size).map(t => ({
       label: t.tag + ' · ' + (t.count ?? 0) + ' wearing', value: t.source,
       description: 'Server ID ' + t.source,
     })),
@@ -70,24 +72,27 @@ function panel(db, session, mode, page, notice) {
     button('Previous', mode + ':' + (page-1), page === 0), button('Next', mode + ':' + (page+1), page === pages-1),
     button('Rescan', 'scan:0')));
   components.push(row(button('Search', mode + ':0'), button('Clear search', mode + ':0', !query)));
-  const removing = mode === 'remove';
   const display = content => ({ type: 10, content });
   const separator = { type: 14, divider: true, spacing: 1 };
-  const select = items.length ? components.shift() : null;
+  const select = !removing && items.length ? components.shift() : null;
   const [tabs, tools] = components;
   tabs.components[removing ? 1 : 0].style = 1;
   tools.components[0].style = 1;
   const heading = removing ? 'Blocked tags' : 'Available tags';
-  const hint = removing ? 'Select a tag to allow its members to open tickets again.'
+  const hint = removing ? 'Press Remove to allow that tag again.'
     : 'Select a tag to block its members from opening new spawner tickets.';
   const lines = [
     display('## 🛡️ Spawner AutoMod\n**' + tags.size + '** tags detected  ·  **' + blocked.length + '** blocked'),
     separator, tabs,
     display('### ' + heading + '  ·  ' + items.length + '\n' +
       (query ? 'Search results for **' + query.replace(/[\x60*_~|<>]/g, '') + '**\n' : '') +
-      (select ? hint : query ? 'No matches. Clear search or try another letter.' :
+      (items.length ? hint : query ? 'No matches. Clear search or try another letter.' :
         removing ? 'No tags are blocked.' : 'No available tags. Rescan to check again.')),
-    ...(select ? [select] : []),
+    ...(select ? [select] : items.slice(page * size, (page + 1) * size).map(t => ({
+      type: 9,
+      components: [display('**' + t.tag.replace(/([*_~`|])/g, '\\$1') + '**  ·  ' + (t.count ?? 0) + ' wearing\n-# Server ID ' + t.source)],
+      accessory: { type: 2, style: 4, label: 'Remove', custom_id: prefix + 'remove:' + page + ':unblock:' + t.source },
+    }))),
     tools,
     display('-# Page ' + (page + 1) + ' of ' + pages + ' · Search matches any part of a tag.'),
     separator,
@@ -104,7 +109,7 @@ export async function handleTags(i, db, canManage, save) {
   if (!i.guild || !canManage(i.member, i.guildId)) {
     await reply('Only spawner managers and bot admins can use this panel.'); return true;
   }
-  const [, key, mode, page, action] = (i.customId ?? '').split(':');
+  const [, key, mode, page, action, target] = (i.customId ?? '').split(':');
   let session = sessions.get(key);
   if (!start && (!session || session.owner !== i.user.id || session.guild !== i.guildId)) {
     await reply('Open your own panel with /spawner automod.'); return true;
@@ -136,7 +141,7 @@ export async function handleTags(i, db, canManage, save) {
     await i.deferUpdate();
     if (action === 'query') session.query = i.fields.getTextInputValue('query').trim();
     if (action === 'Clear search') session.query = '';
-    const source = i.values?.[0];
+    const source = mode === 'remove' ? (action === 'unblock' ? target : null) : i.values?.[0];
     if (source) {
       if (mode === 'add' && session.tags.has(source)) {
         db.prepare('INSERT OR IGNORE INTO spawner_tag_rules VALUES (?,?,?)').run(i.guildId, source, session.tags.get(source).tag);
