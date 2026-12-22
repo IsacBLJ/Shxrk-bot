@@ -61,7 +61,7 @@ test('39 tags render unique control IDs on both pages and the blocked list', asy
       view=controls(data);
       assert.equal(new Set(view.map(c=>c.custom_id)).size,view.length);
     }};
-  const run = e=>handleTags(e,db,()=>true,async()=>{});
+  const run = e=>handleTags(e,db,()=>true,async()=>{},async()=>Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><circle cx="32" cy="32" r="30" fill="red"/></svg>'));
   const click = (c,values)=>run({...event,isChatInputCommand:()=>false,customId:c.custom_id,values});
   await run(event);
   assert.equal(view[0].options.length,25);
@@ -79,15 +79,15 @@ test('search filters all pages and blocked tags without rescanning', async t => 
   const db = new DatabaseSync(':memory:');
   t.after(() => db.close());
   initTags(db);
-  let panel, modal, scans = 0;
+  let panel, modal, payload, scans = 0;
   const members = Array.from({length:30}, (_,k) => ({user:user(String(k+1))}));
   members[29].user.primary_guild.tag = 'XS';
   members[29].user.primary_guild.badge = 'abc';
   const base = {id:'search',guildId:'g',guild:{id:'g',client:{rest:{get:async()=>{ scans++; return members; }}}},
     user:{id:'manager'},commandName:'spawner',isChatInputCommand:()=>true,
     options:{getSubcommand:()=> 'automod'},deferReply:async()=>{},deferUpdate:async()=>{},
-    showModal:async m=>{modal=m;}, editReply:async data=>{panel=controls(data);}};
-  const run = e=>handleTags(e,db,()=>true,async()=>{});
+    showModal:async m=>{modal=m;}, editReply:async data=>{payload=data;panel=controls(data);}};
+  const run = e=>handleTags(e,db,()=>true,async()=>{},async()=>Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><circle cx="32" cy="32" r="30" fill="red"/></svg>'));
   const click = (label,values)=>run({...base,isChatInputCommand:()=>false,customId:panel.find(c=>c.label===label).custom_id,values});
   const search = async q=>{
     await click('Search');
@@ -95,9 +95,10 @@ test('search filters all pages and blocked tags without rescanning', async t => 
   };
   await run(base);
   await search(' s ');
-  const badge = () => panel.find(c=>c.type===11)?.media.url;
-  assert.equal(badge(),'https://cdn.discordapp.com/guild-tag-badges/30/abc.png?size=64');
+  const badge = () => payload.components[0].components.find(c=>c.type===12)?.items[0].media.url;
+  assert.equal(badge(),'attachment://badge-30.png');
   assert.ok(panel.find(c=>c.label==='Block').custom_id.endsWith(':30'));
+  assert.equal(payload.files[0].attachment.subarray(1,4).toString(),'PNG');
   await click('Block');
   assert.ok(panel.every(c=>c.type===2));
   await click('Blocked');

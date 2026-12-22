@@ -1,3 +1,4 @@
+import sharp from 'sharp';
 import { CDN, Routes, MessageFlags } from 'discord.js';
 
 const cdn = new CDN();
@@ -46,7 +47,23 @@ export async function scan(guild) {
 const sessions = new Map();
 const running = new Set();
 const row = (...components) => ({ type: 1, components });
-function panel(db, session, mode, page, notice) {
+export async function badgeStrip(t, image) {
+  const name = t.tag.replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;');
+  const icon = await sharp(image, { limitInputPixels: 1024 * 1024 }).resize(54,54).png().toBuffer();
+  const svg = '<svg width="960" height="80" xmlns="http://www.w3.org/2000/svg"><rect width="960" height="80" fill="#292b30"/>' +
+    '<text x="74" y="52" font-family="sans-serif" font-weight="bold" font-size="35" fill="white">' + name + '</text>' +
+    '<text x="298" y="51" font-family="sans-serif" font-size="29" fill="#b9bdc6">' + (t.count ?? 0) + ' wearing</text></svg>';
+  return sharp(Buffer.from(svg)).composite([{input:icon,left:6,top:13}]).png().toBuffer();
+}
+
+async function loadBadge(t) {
+  const url = cdn.guildTagBadge(t.source, t.badge, { extension: 'png', size: 64 });
+  const result = await fetch(url, {signal: AbortSignal.timeout(3500)});
+  if (!result.ok) throw new Error('Badge unavailable');
+  return Buffer.from(await result.arrayBuffer());
+}
+
+async function panel(db, session, mode, page, notice, fetchBadge) {
   const { guild, tags, key } = session;
   const query = session.query || '';
   const blocked = rules(db, guild);
@@ -83,6 +100,14 @@ function panel(db, session, mode, page, notice) {
   const hint = removing ? 'Press Remove to allow that tag again.'
     : query ? 'Press Block to prevent new tickets from members wearing that tag.'
     : 'Select a tag to block its members from opening new spawner tickets.';
+  const visible = items.slice(page * size, (page + 1) * size);
+  const files = [];
+  if (query) await Promise.all(visible.filter(t => t.badge).map(async t => {
+    try {
+      const attachment = await badgeStrip(t, await fetchBadge(t));
+      files.push({ name: 'badge-' + t.source + '.png', attachment });
+    } catch { /* Keep the native text row when the CDN is unavailable. */ }
+  }));
   const lines = [
     display('## 🛡️ Spawner AutoMod\n**' + tags.size + '** tags detected  ·  **' + blocked.length + '** blocked'),
     separator, tabs,
@@ -95,10 +120,11 @@ function panel(db, session, mode, page, notice) {
       const control = { type: 2, style: removing ? 4 : 1, label: removing ? 'Remove' : 'Block',
         custom_id: prefix + mode + ':' + page + (removing ? ':unblock:' : ':block:') + t.source };
       const section = { type: 9, components: [description] };
-      if (!query || !t.badge) return [{ ...section, accessory: control }];
-      // Discord sections accept just one accessory. Keep the action under its badge.
-      const url = cdn.guildTagBadge(t.source, t.badge, { extension: 'png', size: 64 });
-      return [{ ...section, accessory: { type: 11, media: { url }, description: t.tag + ' server tag badge' } }, row(control)];
+      const name = 'badge-' + t.source + '.png';
+      if (!files.some(f => f.name === name)) return [{ ...section, accessory: control }];
+      return [{ type: 12, items: [{ media: { url: 'attachment://' + name },
+        description: t.tag + ' · ' + (t.count ?? 0) + ' wearing' }] },
+        { type: 9, components: [display('-# Server ID ' + t.source)], accessory: control }];
     })),
     tools,
     display('-# Page ' + (page + 1) + ' of ' + pages + ' · Search matches any part of a tag.'),
@@ -106,10 +132,10 @@ function panel(db, session, mode, page, notice) {
     display('-# Check the server ID when names match. Blocks stay with that server if its tag changes.'),
   ];
   if (notice) lines.push(display('**' + notice + '**'));
-  return { flags: MessageFlags.IsComponentsV2, allowedMentions: { parse: [] },
+  return { files, attachments: [], flags: MessageFlags.IsComponentsV2, allowedMentions: { parse: [] },
     components: [{ type: 17, accent_color: removing ? 0xe87c54 : 0xd4af37, components: lines }] };
 }
-export async function handleTags(i, db, canManage, save) {
+export async function handleTags(i, db, canManage, save, fetchBadge = loadBadge) {
   const start = i.isChatInputCommand() && i.commandName === 'spawner' && i.options.getSubcommand() === 'automod';
   if (!start && !i.customId?.startsWith('tagmod:')) return false;
   const reply = content => i.reply({ content, flags: MessageFlags.Ephemeral });
@@ -161,6 +187,6 @@ export async function handleTags(i, db, canManage, save) {
       if (notice) await save(i.guild).catch(() => { notice += ' Backup failed.'; });
     }
   }
-  await i.editReply(panel(db, session, mode === 'remove' ? mode : 'add', Number(page) || 0, notice));
+  await i.editReply(await panel(db, session, mode === 'remove' ? mode : 'add', Number(page) || 0, notice, fetchBadge));
   return true;
 }
