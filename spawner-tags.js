@@ -54,10 +54,10 @@ function panel(db, session, mode, page, notice) {
   const pages = Math.ceil(items.length / 25) || 1;
   page = Math.max(0, Math.min(page, pages - 1));
   const prefix = 'tagmod:' + key + ':';
-  const button = (label, action, disabled = false) => ({ type: 2, style: 2, label, custom_id: prefix + action, disabled });
+  const button = (label, action, disabled = false) => ({ type: 2, style: 2, label, custom_id: prefix + action + ':' + label, disabled });
   const components = [];
   if (items.length) components.push(row({
-    type: 3, custom_id: prefix + mode + ':' + page,
+    type: 3, custom_id: prefix + mode + ':' + page + ':select',
     placeholder: mode === 'remove' ? 'Select a tag to unblock' : 'Select a tag to block',
     options: items.slice(page * 25, page * 25 + 25).map(t => ({
       label: t.tag + ' · ' + (t.count ?? 0) + ' wearing', value: t.source,

@@ -41,3 +41,29 @@ test('private manager panel adds and removes guild-specific rules and checks cur
   assert.equal(await allowed(db,guild,'42'),true);
   assert.equal(denial,'Ur not allowed to make this ticket! Try find out why it says this on your own');
 });
+
+test('39 tags render unique control IDs on both pages and the blocked list', async t => {
+  const db = new DatabaseSync(':memory:');
+  t.after(() => db.close());
+  initTags(db);
+  const members = Array.from({length:39}, (_,k) => ({user:user(String(k+1))}));
+  let view;
+  const event = {id:'pages',guildId:'g',guild:{id:'g',client:{rest:{get:async()=>members}}},
+    user:{id:'manager'},commandName:'spawner',isChatInputCommand:()=>true,
+    options:{getSubcommand:()=> 'automod'},deferReply:async()=>{},deferUpdate:async()=>{},
+    editReply:async data=>{
+      view=data.components.flatMap(r=>r.components);
+      assert.equal(new Set(view.map(c=>c.custom_id)).size,view.length);
+    }};
+  const run = e=>handleTags(e,db,()=>true,async()=>{});
+  const click = (c,values)=>run({...event,isChatInputCommand:()=>false,customId:c.custom_id,values});
+  await run(event);
+  assert.equal(view[0].options.length,25);
+  await click(view.find(c=>c.label==='Next'));
+  assert.equal(view[0].options.length,14);
+  await click(view[0],[view[0].options[0].value]);
+  await click(view.find(c=>c.label==='Blocked'));
+  assert.equal(view[0].options.length,1);
+  await click(view[0],[view[0].options[0].value]);
+  assert.ok(view.every(c=>c.type===2));
+});
