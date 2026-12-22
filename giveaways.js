@@ -1,3 +1,5 @@
+import { recoverPost } from './giveaway-recovery.js';
+import { saveConfiguration } from './configuration-backup.js';
 import { DatabaseSync } from 'node:sqlite';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -138,6 +140,8 @@ try {
 } catch (error) {
   if (!String(error.message).includes('duplicate column name')) throw error;
 }
+if (!database.prepare('PRAGMA table_info(giveaways)').all().some(c => c.name === 'missing_entries'))
+  database.exec('ALTER TABLE giveaways ADD COLUMN missing_entries INTEGER NOT NULL DEFAULT 0');
 for (const table of ['daily_giveaway_settings', 'quickdrop_giveaway_settings']) {
   for (const [column, definition] of [['ping_enabled', 'INTEGER NOT NULL DEFAULT 0'], ['ping_role_id', 'TEXT'], ['streak_day', 'INTEGER NOT NULL DEFAULT 0']]) {
     try { database.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`); }
@@ -263,6 +267,8 @@ function giveawayEmbed(giveaway, count, winnerIds = []) {
       { name: 'Entries', value: String(count), inline: true },
       { name: 'Winner Slots', value: String(giveaway.winner_slots), inline: true },
     );
+    if (giveaway.missing_entries) embed.addFields({ name: 'Entry recovery', value:
+      'Please join again if you entered before recovery. The original list could not be verified. Automatic draw paused for host review.' });
     if (giveaway.claim_time) embed.addFields({ name: 'Claimtime', value: displayClaimTime(giveaway.claim_time), inline: false });
   }
   return brandedPanelEmbed(embed);
@@ -377,11 +383,12 @@ async function finishGiveaway(client, giveaway) {
 function scheduleGiveawayEnd(client, giveaway) {
   const previous = endTimers.get(giveaway.message_id);
   if (previous) clearTimeout(previous);
+  if (giveaway.missing_entries) return;
   const delay = Math.max(0, giveaway.ends_at - Date.now());
   const timer = setTimeout(() => {
     endTimers.delete(giveaway.message_id);
     if (giveaway.ends_at > Date.now()) scheduleGiveawayEnd(client, giveaway);
-    else void finishGiveaway(client, giveaway);
+    else void finishGiveaway(client, giveaway).then(()=>checkpoint(client.guilds?.cache.get(giveaway.guild_id))).catch(error=>console.error('Giveaway end failed',error.message));
   }, Math.min(delay, 2_147_000_000));
   endTimers.set(giveaway.message_id, timer);
 }
@@ -407,6 +414,57 @@ function scheduleClaimtimeExpiry(client, giveaway) {
     });
   }, Math.min(Math.max(0, deadline - Date.now()), 2_147_000_000));
   claimExpiryTimers.set(giveaway.message_id, timer);
+}
+
+function checkpoint(guild) {
+  if (guild?.channels?.fetch) void saveConfiguration(guild).catch(error=>console.warn('Giveaway backup failed', error.code));
+}
+
+export async function recoverOpenGiveaways(guild) {
+  const target = '1584856208907702303';
+  const client = guild.client;
+  if (database.prepare('SELECT 1 FROM giveaways WHERE guild_id=? AND message_id=?').get(guild.id,target)) return;
+  const channels = [...(await guild.channels.fetch()).values()].filter(c => c?.messages &&
+    [ChannelType.GuildText,ChannelType.GuildAnnouncement].includes(c.type) &&
+    c.permissionsFor(guild.members.me)?.has([PermissionFlagsBits.ViewChannel,PermissionFlagsBits.ReadMessageHistory]));
+  const priority = c => /give|drop|sponsor|reward|event|prize/i.test(c.name);
+  channels.sort((a,b)=>Number(priority(b))-Number(priority(a)));
+  let scanned=0, failed=0, recovered=0, found=false;
+  async function check(message) {
+    if (message.author.id !== client.user.id) return;
+    if (message.id === target) {
+      found=true;
+      const embed = message.embeds[0];
+      console.log('Giveaway target', target, message.channelId, JSON.stringify({title:embed?.title, fields:embed?.fields, duration:embed?.description?.split('**Duration:**').at(1)}));
+    }
+    const row = recoverPost(database,message,client.user.id);
+    if (!row) return;
+    recovered++;
+    scheduleGiveawayEnd(client,row);
+    checkpoint(guild);
+    console.log('Recovered giveaway', JSON.stringify({...row, description:undefined}));
+    if (row.missing_entries) await message.edit({embeds:[giveawayEmbed(row,entryCount(row.message_id))],allowedMentions:{parse:[]}});
+  }
+  for (const channel of channels) {
+    try {
+      let before;
+      for (let page=0; page<(priority(channel)?10:1); page++) {
+        const batch=await channel.messages.fetch({limit:100,before,cache:false});
+        for (const message of batch.values()) {
+          if (message.id===target || message.components?.some(r=>r.components?.some(b=>b.customId?.startsWith('giveaway:join:'))))
+            await check(message);
+        }
+        if (batch.size<100) break;
+        before=batch.last().id;
+        if (!found && BigInt(before)>BigInt(target) && page===0) {
+          const exact=await channel.messages.fetch({message:target,force:true,cache:false}).catch(()=>null);
+          if (exact) await check(exact);
+        }
+      }
+      scanned++;
+    } catch (error) { failed++; console.warn('Giveaway scan failed',channel.id,error.code ?? error.message); }
+  }
+  console.log('Giveaway scan complete', {scanned,failed,recovered,found});
 }
 
 export function restoreGiveawayTimers(client) {
@@ -494,6 +552,7 @@ async function postDailyGiveaway(client, settings, kind = 'daily', durationOffse
     .run(message.id, giveaway.guild_id, giveaway.channel_id, giveaway.host_id, giveaway.prize,
       giveaway.each_prize, giveaway.mode, giveaway.winner_slots, endsAt, giveaway.claim_time, Date.now(), giveaway.duration_text);
   scheduleGiveawayEnd(client, giveaway);
+  checkpoint(guild);
   await message.edit({ components: [giveawayButton(message.id, true)] });
   database.prepare(`UPDATE ${giveawaySettingsTable(kind)} SET streak_day = ? WHERE guild_id = ?`)
     .run(nextStreakDay, settings.guild_id);
@@ -1125,8 +1184,16 @@ export async function handleGiveawayInteraction(interaction) {
   }
   if (interaction.isButton() && interaction.customId.startsWith('giveaway:join:')) {
     const messageId = interaction.customId.slice('giveaway:join:'.length);
-    const giveaway = database.prepare('SELECT * FROM giveaways WHERE message_id = ? AND guild_id = ?').get(messageId, interaction.guildId);
-    if (!giveaway || giveaway.status !== 'active') {
+    let giveaway = database.prepare('SELECT * FROM giveaways WHERE message_id = ? AND guild_id = ?').get(messageId, interaction.guildId);
+    if (!giveaway && interaction.message.id === messageId && interaction.message.guildId === interaction.guildId) {
+      giveaway = recoverPost(database, interaction.message, interaction.client.user.id);
+      if (giveaway) scheduleGiveawayEnd(interaction.client, giveaway);
+    }
+    if (!giveaway) {
+      await interaction.reply({ content: 'I could not verify this giveaway. Please contact the host.', flags: MessageFlags.Ephemeral });
+      return true;
+    }
+    if (giveaway.status !== 'active' || giveaway.ends_at <= Date.now()) {
       await interaction.reply({ content: 'This giveaway has ended.', flags: MessageFlags.Ephemeral });
       return true;
     }
@@ -1155,7 +1222,7 @@ export async function handleGiveawayInteraction(interaction) {
     }
     const giveaway = database.prepare('SELECT * FROM giveaways WHERE message_id = ? AND guild_id = ?')
       .get(messageId, interaction.guildId);
-    if (!giveaway || giveaway.status !== 'active') {
+    if (!giveaway || giveaway.status !== 'active' || giveaway.ends_at <= Date.now()) {
       await interaction.update({ content: 'This giveaway has ended. Your entry can no longer be changed.', components: [] });
       return true;
     }

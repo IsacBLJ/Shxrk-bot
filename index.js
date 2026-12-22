@@ -18,7 +18,7 @@ import { clearTicketPrimaryHighStaffRole, clearTicketPrimaryStaffRole, getTicket
 import { brandedPanelEmbed, removeLegacyPanelSignatures, recolorExistingPanels, refreshTicketCenters, recoverTicketPrimaryRole } from './panel-brand.js';
 import { panelAddCommand, handlePanelAdd, panelIdCheckCommand, editPanelCommand, handlePanelManagement, basePostCommand, handleBasePost, refreshLegacyBasePosts, forgetDeletedBasePanel } from './panel-add.js';
 import { configureWb, configureWelcomeGoodbye, handleWelcomeGoodbyeInteraction, postWelcomeGoodbyeSetup, sendGoodbyeMessage, sendWelcomeMessage } from './welcome-goodbye.js';
-import { configureGiveawaysCommand, dailyGiveawayCommand, dailyToggleCommand, getGiveawayCreatorRole, giveawayCommand, handleGiveawayInteraction, handleGiveawayPrefixCommand, handleGiveawaySponsorMessage, quickdropToggleCommand, refreshGiveawayPanels, restoreDailyGiveawaySchedules, restoreGiveawayTimers, restoreQuickdropSchedules } from './giveaways.js';
+import { configureGiveawaysCommand, dailyGiveawayCommand, dailyToggleCommand, getGiveawayCreatorRole, giveawayCommand, handleGiveawayInteraction, handleGiveawayPrefixCommand, handleGiveawaySponsorMessage, quickdropToggleCommand, refreshGiveawayPanels, recoverOpenGiveaways, restoreDailyGiveawaySchedules, restoreGiveawayTimers, restoreQuickdropSchedules } from './giveaways.js';
 import { configurePrivacyCommand, handleChannelControlPrefixCommand, handleChannelLockInteraction, handlePingProtectionCommand, handlePingProtectionInteraction, handleProtectedMemberMention, handleSlowmodeInteraction, privacySetupPanel, removeLegacyPingProtectionRules, slowmodeCommand } from './channel-controls.js';
 import { adminRoleCommand, denyCommandAccess, grantBotAdminBypass, handleAdminRoleInteraction, hasBotAdminRole } from './admin-role.js';
 import { configureLogsCommand, handleConfigureLogs } from './configure-logs.js';
@@ -708,6 +708,7 @@ client.once(Events.ClientReady, async (readyClient) => {
     restoreSpawnerMarket(readyClient, serverId);
     console.log(`Restored ${restorePolls(readyClient)} polls and ${restoreReminders(readyClient)} reminders.`);
     const restoredGiveaways = restoreGiveawayTimers(readyClient);
+    void recoverOpenGiveaways(configGuild).catch(error=>console.error('Giveaway discovery failed',error.message));
     console.log(`Restored ${restoredGiveaways} giveaway timer${restoredGiveaways === 1 ? '' : 's'}.`);
     const restoredDailyGiveaways = restoreDailyGiveawaySchedules(readyClient);
     console.log(`Restored ${restoredDailyGiveaways} daily giveaway schedule${restoredDailyGiveaways === 1 ? '' : 's'}.`);

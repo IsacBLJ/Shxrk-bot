@@ -11,7 +11,7 @@ const tables = {
   'admin-role': ['admin_roles','command_denial_channels'],
   applications: ['application_hidden_teams','application_panels','application_questions','application_blacklist_roles','application_required_roles','application_review_dashboards','application_review_settings','application_destinations','application_log_disabled'],
   'channel-controls': ['lock_exempt_roles','protected_members','protected_member_rules'],
-  giveaways: ['daily_giveaway_settings','quickdrop_giveaway_settings','giveaway_creator_roles','giveaway_sponsor_settings'],
+  giveaways: ['giveaways','daily_giveaway_settings','quickdrop_giveaway_settings','giveaway_creator_roles','giveaway_sponsor_settings'],
   legit: ['legit_settings','legit_panels'],
   'moderation-commands': ['moderation_allowed_roles','moderation_command_roles'],
   'panel-add': ['saved_panels','panel_overrides','panel_number_ids','panel_messages'],
@@ -84,7 +84,15 @@ export function configurationSnapshot(guildId) {
       stockChecks[table] = { sql, rows };
     }
   }
-  return { version: 1, guildId, tables: result, assets, stockChecks };
+  const giveawayData = {};
+  const giveawayDb = connection('giveaways');
+  if (result['giveaways/giveaways']) {
+    for (const table of ['giveaway_entries','giveaway_claims']) {
+      giveawayData[table] = giveawayDb.prepare('SELECT e.* FROM ' + table +
+        ' e JOIN giveaways g ON g.message_id=e.message_id WHERE g.guild_id=? ORDER BY e.rowid').all(guildId);
+    }
+  }
+  return { version: 1, guildId, tables: result, assets, stockChecks, giveawayData };
 }
 export function restoreConfigurationSnapshot(guildId, snapshot) {
   if (snapshot?.version !== 1 || snapshot.guildId !== guildId || !snapshot.tables) throw new Error('Invalid configuration backup');
@@ -120,9 +128,25 @@ export function restoreConfigurationSnapshot(guildId, snapshot) {
         const existing = schema(db, table);
         const columns = entry.columns.filter(c => existing.columns.includes(c));
         const merge = name === 'spawner-market' && marketHistory.has(table);
+        if (table === 'giveaways') {
+          if (!snapshot.giveawayData) throw new Error('Missing giveaway data');
+          for (const child of ['giveaway_entries','giveaway_claims'])
+            db.prepare('DELETE FROM ' + child + ' WHERE message_id IN (SELECT message_id FROM giveaways WHERE guild_id=?)').run(guildId);
+        }
         if (!merge) db.prepare('DELETE FROM "' + table + '" WHERE guild_id=?').run(guildId);
         const insert = db.prepare('INSERT ' + (merge ? 'OR IGNORE ' : '') + 'INTO "' + table + '" (' + columns.map(c => '"' + c + '"').join(',') + ') VALUES (' + columns.map(() => '?').join(',') + ')');
         for (const row of entry.rows) insert.run(...columns.map(c => row[c] ?? null));
+      }
+      if (name === 'giveaways' && snapshot.tables['giveaways/giveaways']) {
+        const ids = new Set(snapshot.tables['giveaways/giveaways'].rows.map(row => row.message_id));
+        for (const child of ['giveaway_entries','giveaway_claims']) {
+          const columns = child === 'giveaway_entries' ? ['message_id','user_id','joined_at'] : ['message_id','user_id','claimed_at','ticket_id'];
+          const insert = db.prepare('INSERT INTO ' + child + ' (' + columns.join(',') + ') VALUES (' + columns.map(()=>'?').join(',') + ')');
+          for (const row of snapshot.giveawayData[child]) {
+            if (!ids.has(row.message_id)) throw new Error('Invalid giveaway owner');
+            insert.run(...columns.map(c=>row[c] ?? null));
+          }
+        }
       }
       if (name === 'panel-add' && snapshot.assets) {
         for (const table of ['panel_assets', 'panel_asset_images']) {
