@@ -83,7 +83,15 @@ test('search filters all pages and blocked tags without rescanning', async t => 
   const members = Array.from({length:30}, (_,k) => ({user:user(String(k+1))}));
   members[29].user.primary_guild.tag = 'XS';
   members[29].user.primary_guild.badge = 'abc';
-  const base = {id:'search',guildId:'g',guild:{id:'g',client:{rest:{get:async()=>{ scans++; return members; }}}},
+  const emojis = new Map();
+  let uploads = 0;
+  const client = {application:{emojis:{fetch:async()=>emojis,create:async({name})=>{
+    uploads++;
+    const emoji = {name,id:'123'};
+    emojis.set(emoji.id,emoji);
+    return emoji;
+  }}}};
+  const base = {client,id:'search',guildId:'g',guild:{id:'g',client:{rest:{get:async()=>{ scans++; return members; }}}},
     user:{id:'manager'},commandName:'spawner',isChatInputCommand:()=>true,
     options:{getSubcommand:()=> 'automod'},deferReply:async()=>{},deferUpdate:async()=>{},
     showModal:async m=>{modal=m;}, editReply:async data=>{payload=data;panel=controls(data);}};
@@ -95,15 +103,14 @@ test('search filters all pages and blocked tags without rescanning', async t => 
   };
   await run(base);
   await search(' s ');
-  const badge = () => payload.components[0].components.find(c=>c.type===12)?.items[0].media.url;
-  assert.equal(badge(),'attachment://badge-30.png');
-  assert.ok(panel.find(c=>c.label==='Block').custom_id.endsWith(':30'));
-  assert.equal(payload.files[0].attachment.subarray(1,4).toString(),'PNG');
-  await click('Block');
+  const badge = () => panel.find(c=>c.type===3)?.options[0].emoji?.id;
+  assert.equal(badge(),'123');
+  assert.equal(panel[0].options[0].value,'30');
+  await click(undefined,['30']);
   assert.ok(panel.every(c=>c.type===2));
   await click('Blocked');
-  assert.ok(badge());
-  assert.ok(panel.find(c=>c.label==='Remove').custom_id.endsWith(':30'));
+  assert.equal(badge(),'123');
+  assert.equal(uploads,1);
   await search('zzz');
   assert.ok(panel.every(c=>c.type===2));
   await click('Clear search');
@@ -111,6 +118,6 @@ test('search filters all pages and blocked tags without rescanning', async t => 
   await click('Available');
   await search('a');
   assert.equal(badge(),undefined);
-  assert.equal(panel.filter(c=>c.label==='Block').length,4);
+  assert.equal(panel[0].options.length,10);
   assert.equal(scans,1);
 });

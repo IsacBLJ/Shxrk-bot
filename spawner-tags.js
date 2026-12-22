@@ -1,4 +1,4 @@
-import sharp from 'sharp';
+import { createHash } from 'node:crypto';
 import { CDN, Routes, MessageFlags } from 'discord.js';
 
 const cdn = new CDN();
@@ -47,15 +47,6 @@ export async function scan(guild) {
 const sessions = new Map();
 const running = new Set();
 const row = (...components) => ({ type: 1, components });
-export async function badgeStrip(t, image) {
-  const name = t.tag.replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;');
-  const icon = await sharp(image, { limitInputPixels: 1024 * 1024 }).resize(54,54).png().toBuffer();
-  const svg = '<svg width="960" height="80" xmlns="http://www.w3.org/2000/svg"><rect width="960" height="80" fill="#292b30"/>' +
-    '<text x="74" y="52" font-family="sans-serif" font-weight="bold" font-size="35" fill="white">' + name + '</text>' +
-    '<text x="298" y="51" font-family="sans-serif" font-size="29" fill="#b9bdc6">' + (t.count ?? 0) + ' wearing</text></svg>';
-  return sharp(Buffer.from(svg)).composite([{input:icon,left:6,top:13}]).png().toBuffer();
-}
-
 async function loadBadge(t) {
   const url = cdn.guildTagBadge(t.source, t.badge, { extension: 'png', size: 64 });
   const result = await fetch(url, {signal: AbortSignal.timeout(3500)});
@@ -63,7 +54,33 @@ async function loadBadge(t) {
   return Buffer.from(await result.arrayBuffer());
 }
 
-async function panel(db, session, mode, page, notice, fetchBadge) {
+// Discord select options require emoji IDs. Only import badges on searched pages.
+let emojiQueue = Promise.resolve();
+async function decorate(options, visible, manager, fetchBadge) {
+  if (!manager || !visible.some(t => t.badge)) return;
+  const job = emojiQueue.then(async () => {
+    const emojis = await manager.fetch();
+    const byName = new Map([...emojis.values()].map(e => [e.name, e]));
+    let slots = Math.min(1950 - emojis.size, 200 - [...byName.keys()].filter(n => n?.startsWith('tagbadge_')).length);
+    for (const [index,t] of visible.entries()) {
+      if (!t.badge) continue;
+      const name = 'tagbadge_' + createHash('sha256').update(t.badge).digest('hex').slice(0,20);
+      let emoji = byName.get(name);
+      if (!emoji && slots > 0) {
+        try {
+          emoji = await manager.create({name, attachment: await fetchBadge(t)});
+          byName.set(name, emoji);
+          slots--;
+        } catch { continue; }
+      }
+      if (emoji) options[index].emoji = {id: emoji.id, name};
+    }
+  });
+  emojiQueue = job.catch(() => {});
+  await emojiQueue;
+}
+
+async function panel(db, session, mode, page, notice, fetchBadge, manager) {
   const { guild, tags, key } = session;
   const query = session.query || '';
   const blocked = rules(db, guild);
@@ -72,15 +89,16 @@ async function panel(db, session, mode, page, notice, fetchBadge) {
     .filter(t => t.tag.toLowerCase().includes(query.toLowerCase()))
     .sort((a,b) => a.tag.localeCompare(b.tag) || a.source.localeCompare(b.source));
   const removing = mode === 'remove';
-  const size = query ? 4 : removing ? 6 : 25;
+  const size = query ? 10 : removing ? 6 : 25;
   const pages = Math.ceil(items.length / size) || 1;
   page = Math.max(0, Math.min(page, pages - 1));
   const prefix = 'tagmod:' + key + ':';
   const button = (label, action, disabled = false) => ({ type: 2, style: 2, label, custom_id: prefix + action + ':' + label, disabled });
+  const dropdown = !removing || Boolean(query);
   const components = [];
-  if (!query && !removing && items.length) components.push(row({
+  if (dropdown && items.length) components.push(row({
     type: 3, custom_id: prefix + mode + ':' + page + ':select',
-    placeholder: 'Select a tag to block',
+    placeholder: removing ? 'Select a tag to unblock' : 'Select a tag to block',
     options: items.slice(page * size, (page + 1) * size).map(t => ({
       label: t.tag + ' · ' + (t.count ?? 0) + ' wearing', value: t.source,
       description: 'Server ID ' + t.source,
@@ -92,22 +110,15 @@ async function panel(db, session, mode, page, notice, fetchBadge) {
   components.push(row(button('Search', mode + ':0'), button('Clear search', mode + ':0', !query)));
   const display = content => ({ type: 10, content });
   const separator = { type: 14, divider: true, spacing: 1 };
-  const select = !query && !removing && items.length ? components.shift() : null;
+  const select = dropdown && items.length ? components.shift() : null;
   const [tabs, tools] = components;
   tabs.components[removing ? 1 : 0].style = 1;
   tools.components[0].style = 1;
   const heading = removing ? 'Blocked tags' : 'Available tags';
-  const hint = removing ? 'Press Remove to allow that tag again.'
-    : query ? 'Press Block to prevent new tickets from members wearing that tag.'
+  const hint = removing ? (query ? 'Select a tag to unblock it.' : 'Press Remove to allow that tag again.')
     : 'Select a tag to block its members from opening new spawner tickets.';
   const visible = items.slice(page * size, (page + 1) * size);
-  const files = [];
-  if (query) await Promise.all(visible.filter(t => t.badge).map(async t => {
-    try {
-      const attachment = await badgeStrip(t, await fetchBadge(t));
-      files.push({ name: 'badge-' + t.source + '.png', attachment });
-    } catch { /* Keep the native text row when the CDN is unavailable. */ }
-  }));
+  if (query && select) await decorate(select.components[0].options, visible, manager, fetchBadge);
   const lines = [
     display('## 🛡️ Spawner AutoMod\n**' + tags.size + '** tags detected  ·  **' + blocked.length + '** blocked'),
     separator, tabs,
@@ -115,16 +126,10 @@ async function panel(db, session, mode, page, notice, fetchBadge) {
       (query ? 'Search results for **' + query.replace(/[\x60*_~|<>]/g, '') + '**\n' : '') +
       (items.length ? hint : query ? 'No matches. Clear search or try another letter.' :
         removing ? 'No tags are blocked.' : 'No available tags. Rescan to check again.')),
-    ...(select ? [select] : items.slice(page * size, (page + 1) * size).flatMap(t => {
+    ...(select ? [select] : visible.map(t => {
       const description = display('**' + t.tag.replace(/([*_~`|])/g, '\\$1') + '**  ·  ' + (t.count ?? 0) + ' wearing\n-# Server ID ' + t.source);
-      const control = { type: 2, style: removing ? 4 : 1, label: removing ? 'Remove' : 'Block',
-        custom_id: prefix + mode + ':' + page + (removing ? ':unblock:' : ':block:') + t.source };
-      const section = { type: 9, components: [description] };
-      const name = 'badge-' + t.source + '.png';
-      if (!files.some(f => f.name === name)) return [{ ...section, accessory: control }];
-      return [{ type: 12, items: [{ media: { url: 'attachment://' + name },
-        description: t.tag + ' · ' + (t.count ?? 0) + ' wearing' }] },
-        { type: 9, components: [display('-# Server ID ' + t.source)], accessory: control }];
+      return { type: 9, components: [description],
+        accessory: {type: 2, style: 4, label: 'Remove', custom_id: prefix + 'remove:' + page + ':unblock:' + t.source} };
     })),
     tools,
     display('-# Page ' + (page + 1) + ' of ' + pages + ' · Search matches any part of a tag.'),
@@ -132,7 +137,7 @@ async function panel(db, session, mode, page, notice, fetchBadge) {
     display('-# Check the server ID when names match. Blocks stay with that server if its tag changes.'),
   ];
   if (notice) lines.push(display('**' + notice + '**'));
-  return { files, attachments: [], flags: MessageFlags.IsComponentsV2, allowedMentions: { parse: [] },
+  return { flags: MessageFlags.IsComponentsV2, allowedMentions: { parse: [] },
     components: [{ type: 17, accent_color: removing ? 0xe87c54 : 0xd4af37, components: lines }] };
 }
 export async function handleTags(i, db, canManage, save, fetchBadge = loadBadge) {
@@ -174,8 +179,7 @@ export async function handleTags(i, db, canManage, save, fetchBadge = loadBadge)
     await i.deferUpdate();
     if (action === 'query') session.query = i.fields.getTextInputValue('query').trim();
     if (action === 'Clear search') session.query = '';
-    const source = mode === 'remove' ? (action === 'unblock' ? target : null)
-      : action === 'block' ? target : i.values?.[0];
+    const source = action === 'unblock' && mode === 'remove' ? target : i.values?.[0];
     if (source) {
       if (mode === 'add' && session.tags.has(source)) {
         db.prepare('INSERT OR IGNORE INTO spawner_tag_rules VALUES (?,?,?)').run(i.guildId, source, session.tags.get(source).tag);
@@ -187,6 +191,6 @@ export async function handleTags(i, db, canManage, save, fetchBadge = loadBadge)
       if (notice) await save(i.guild).catch(() => { notice += ' Backup failed.'; });
     }
   }
-  await i.editReply(await panel(db, session, mode === 'remove' ? mode : 'add', Number(page) || 0, notice, fetchBadge));
+  await i.editReply(await panel(db, session, mode === 'remove' ? mode : 'add', Number(page) || 0, notice, fetchBadge, i.client?.application?.emojis));
   return true;
 }
