@@ -67,3 +67,34 @@ test('39 tags render unique control IDs on both pages and the blocked list', asy
   await click(view[0],[view[0].options[0].value]);
   assert.ok(view.every(c=>c.type===2));
 });
+
+test('search filters all pages and blocked tags without rescanning', async t => {
+  const db = new DatabaseSync(':memory:');
+  t.after(() => db.close());
+  initTags(db);
+  let panel, modal, scans = 0;
+  const members = Array.from({length:30}, (_,k) => ({user:user(String(k+1))}));
+  members[29].user.primary_guild.tag = 'XS';
+  const base = {id:'search',guildId:'g',guild:{id:'g',client:{rest:{get:async()=>{ scans++; return members; }}}},
+    user:{id:'manager'},commandName:'spawner',isChatInputCommand:()=>true,
+    options:{getSubcommand:()=> 'automod'},deferReply:async()=>{},deferUpdate:async()=>{},
+    showModal:async m=>{modal=m;}, editReply:async data=>{panel=data.components.flatMap(r=>r.components);}};
+  const run = e=>handleTags(e,db,()=>true,async()=>{});
+  const click = (label,values)=>run({...base,isChatInputCommand:()=>false,customId:panel.find(c=>c.label===label).custom_id,values});
+  const search = async q=>{
+    await click('Search');
+    await run({...base,isChatInputCommand:()=>false,customId:modal.custom_id,fields:{getTextInputValue:()=>q}});
+  };
+  await run(base);
+  await search(' s ');
+  assert.deepEqual(panel[0].options.map(o=>o.value),['30']);
+  await click(undefined,['30']);
+  assert.ok(panel.every(c=>c.type===2));
+  await click('Blocked');
+  assert.equal(panel[0].options[0].value,'30');
+  await search('zzz');
+  assert.ok(panel.every(c=>c.type===2));
+  await click('Clear search');
+  assert.equal(panel[0].options.length,1);
+  assert.equal(scans,1);
+});

@@ -47,9 +47,11 @@ const running = new Set();
 const row = (...components) => ({ type: 1, components });
 function panel(db, session, mode, page, notice) {
   const { guild, tags, key } = session;
+  const query = session.query || '';
   const blocked = rules(db, guild);
   const items = (mode === 'remove' ? blocked.map(r => tags.get(r.source) ?? r)
     : [...tags.values()].filter(t => !blocked.some(r => r.source === t.source)))
+    .filter(t => t.tag.toLowerCase().includes(query.toLowerCase()))
     .sort((a,b) => a.tag.localeCompare(b.tag) || a.source.localeCompare(b.source));
   const pages = Math.ceil(items.length / 25) || 1;
   page = Math.max(0, Math.min(page, pages - 1));
@@ -67,8 +69,10 @@ function panel(db, session, mode, page, notice) {
   components.push(row(button('Available', 'add:0', mode === 'add'), button('Blocked', 'remove:0', mode === 'remove'),
     button('Previous', mode + ':' + (page-1), page === 0), button('Next', mode + ':' + (page+1), page === pages-1),
     button('Rescan', 'scan:0')));
+  components.push(row(button('Search', mode + ':0'), button('Clear search', mode + ':0', !query)));
   return { content: ['**Spawner AutoMod** · ' + tags.size + ' detected · ' + blocked.length + ' blocked',
     'Rules follow the source server, even if it renames its tag.',
+    query && ('Search · ' + query + ' · ' + items.length + ' matches'),
     (mode === 'add' ? 'Available' : 'Blocked') + ' · ' + (items.length ? 'Page ' + (page+1) + '/' + pages : 'None'), notice].filter(Boolean).join('\n'),
     components, allowedMentions: { parse: [] } };
 }
@@ -79,10 +83,19 @@ export async function handleTags(i, db, canManage, save) {
   if (!i.guild || !canManage(i.member, i.guildId)) {
     await reply('Only spawner managers and bot admins can use this panel.'); return true;
   }
-  const [, key, mode, page] = (i.customId ?? '').split(':');
+  const [, key, mode, page, action] = (i.customId ?? '').split(':');
   let session = sessions.get(key);
   if (!start && (!session || session.owner !== i.user.id || session.guild !== i.guildId)) {
     await reply('Open your own panel with /spawner automod.'); return true;
+  }
+  if (action === 'Search') {
+    await i.showModal({
+      custom_id: 'tagmod:' + key + ':' + mode + ':0:query',
+      title: 'Search tags',
+      components: [row({ type: 4, style: 1, custom_id: 'query', label: 'Enter part of a tag',
+        placeholder: 'Example: s', max_length: 32, required: false, ...(session.query ? { value: session.query } : {}) })],
+    });
+    return true;
   }
   let notice = '';
   if (start || mode === 'scan') {
@@ -100,6 +113,8 @@ export async function handleTags(i, db, canManage, save) {
     } finally { running.delete(i.guildId); }
   } else {
     await i.deferUpdate();
+    if (action === 'query') session.query = i.fields.getTextInputValue('query').trim();
+    if (action === 'Clear search') session.query = '';
     const source = i.values?.[0];
     if (source) {
       if (mode === 'add' && session.tags.has(source)) {
