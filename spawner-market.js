@@ -1,3 +1,4 @@
+import { initTags, handleTags, allowed as tagAllowed, denial as tagDenial } from './spawner-tags.js';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { existsSync, readFileSync } from 'node:fs';
@@ -134,6 +135,7 @@ async function createMarketSpawnerTicket(guild, options) {
 }
 initSpawnerTax(db);
 initStockboard(db);
+initTags(db);
 db.exec(`
   CREATE TABLE IF NOT EXISTS spawners (
     guild_id TEXT NOT NULL, key TEXT NOT NULL, name TEXT NOT NULL, price INTEGER NOT NULL,
@@ -609,6 +611,7 @@ export const marketCommands = [
       .addChoices({ name: 'Sell (you sell to us – we pay you)', value: 'sell' },
         { name: 'Buy (you buy from us – you pay us)', value: 'buy' })),
   new SlashCommandBuilder().setName('spawner').setDescription('Manage spawner prices and panels.')
+    .addSubcommand(sub => sub.setName('automod').setDescription('Scan server tags and manage spawner ticket restrictions.'))
     .addSubcommand(sub => sub.setName('cmds').setDescription('List spawner slash and prefix commands.'))
     .addSubcommand(sub => sub.setName('stockpanel').setDescription('Post the live stock and price controls in this channel.'))
     .addSubcommand(sub => sub.setName('buy').setDescription('Set the Buy price on the spawner panel.')
@@ -2129,6 +2132,7 @@ function tradeHistoryPanel(guild, target, owner, requestedPage = 0) {
 }
 
 export async function handleSpawnerInteraction(i) {
+  if (await handleTags(i, db, canManageSpawner, saveConfiguration)) return true;
   if (await handleSpawnerGuide(i)) return true;
   if (i.isChatInputCommand() && i.commandName === 'stockforce' && i.options.getSubcommand() === 'check') {
     if (!i.guildId || !canManageSpawner(i.member, i.guildId)) {
@@ -2616,6 +2620,9 @@ export async function handleSpawnerInteraction(i) {
       await privateReply(i, { content: 'Set the matching spawner role in /configurespawner first.' }); return true;
     }
     await i.deferReply({ flags: MessageFlags.Ephemeral });
+    if (!post.ticket_id && !await tagAllowed(db, i.guild, post.user_id)) {
+      await i.editReply(tagDenial); return true;
+    }
     const changed = db.prepare("UPDATE market_order_posts SET claimed_by = ?, status = 'creating' WHERE id = ? AND status = 'waiting'")
       .run(i.user.id, post.id);
     if (!changed.changes) { await i.editReply('This order has already been claimed.'); return true; }
@@ -2803,6 +2810,10 @@ export async function handleSpawnerInteraction(i) {
         return true;
       }
       await i.deferUpdate();
+      if (!await tagAllowed(db, i.guild, draft.user_id)) {
+        await i.followUp({ content: tagDenial, flags: MessageFlags.Ephemeral });
+        return true;
+      }
     }
     if (action === 'post' && draft.route === 'team') {
       const result = quickOrder(draft);
@@ -2920,6 +2931,7 @@ export async function processSpawnerRequeues(client, guildId) {
         const column = post.kind === 'trusted' ? 'trusted_channel' : 'team_channel';
         const orderChannel = db.prepare('SELECT ' + column + ' FROM market_settings WHERE guild_id = ?').get(guildId)?.[column];
         if (post.kind === 'team' && !orderChannel) continue;
+        if (!await tagAllowed(db, guild, post.user_id)) continue;
         const ticket = await createMarketSpawnerTicket(guild, {
           customerId: post.user_id, supportRoleId: roles.trusted_role, orderId: post.id, key: post.key,
           name: getType(guildId, post.key)?.name ?? post.key, side: post.side, quantity: post.quantity, ign: post.ign,
@@ -3062,6 +3074,7 @@ async function migrateSpawnerTeamTickets(client, guildId) {
       if (!ticket && post.status === 'waiting') {
         const guild = await client.guilds.fetch(guildId);
         const type = getType(guildId, post.key);
+        if (!await tagAllowed(db, guild, post.user_id)) continue;
         ticket = await createMarketSpawnerTicket(guild, {
           customerId: post.user_id, supportRoleId: roles.primary_role, orderId: post.id, key: post.key,
           name: type?.name ?? post.key, side: post.side, quantity: post.quantity, ign: post.ign,

@@ -1,0 +1,43 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { DatabaseSync } from 'node:sqlite';
+import { initTags, handleTags, allowed, scan, denial } from './spawner-tags.js';
+
+const user = (source, enabled = true) => ({ id: '42', primary_guild: {
+  identity_guild_id: source, identity_enabled: enabled, tag: 'ABC',
+} });
+test('scan paginates, separates identical text and ignores bots and hidden tags', async () => {
+  const members = Array.from({length:1000}, (_,i) => ({user:{...user('1'),id:String(i+1)}}));
+  const result = await scan({id:'g',client:{rest:{get:async (_, {query}) =>
+    query.get('after') === '0' ? members : [{user:user('2')},{user:user('3',false)},{user:{...user('4'),bot:true}}]}}});
+  assert.equal(result.size,2);
+  assert.equal(result.get('1').count,1000);
+  assert.equal(result.get('2').count,1);
+});
+test('private manager panel adds and removes guild-specific rules and checks current wearer', async t => {
+  const db = new DatabaseSync(':memory:');
+  t.after(() => db.close());
+  initTags(db);
+  let profile = user('1'), panel, replies = 0;
+  const guild = {id:'g',client:{rest:{get:async path => path.includes('members') ? [{user:profile}] : profile}}};
+  const i = {id:'session',guildId:'g',guild,user:{id:'manager'},commandName:'spawner',
+    isChatInputCommand:()=>true,options:{getSubcommand:()=> 'automod'},
+    deferReply:async data=>assert.equal(data.flags,64),deferUpdate:async()=>{},
+    reply:async()=>replies++,editReply:async data=>{ panel=data; }};
+  const run = (event,manager=true)=>handleTags(event,db,()=>manager,async()=>{});
+  await run(i,false);
+  assert.equal(replies,1);
+  await run(i);
+  const select = {...i,isChatInputCommand:()=>false,customId:panel.components[0].components[0].custom_id,values:['1']};
+  await run({...select,user:{id:'other'}});
+  assert.equal(replies,2);
+  assert.equal(await allowed(db,guild,'42'),true);
+  await run(select);
+  assert.equal(await allowed(db,guild,'42'),false);
+  assert.equal(await allowed(db,{...guild,id:'other'},'42'),true);
+  for (profile of [user('1',false),user('2'),{id:'42'}]) assert.equal(await allowed(db,guild,'42'),true);
+  profile = user('1');
+  await run({...select,customId:'tagmod:session:remove:0'});
+  assert.equal(await allowed(db,guild,'42'),true);
+  assert.equal(denial,'Ur not allowed to make this ticket! Try find out why it says this on your own');
+});
