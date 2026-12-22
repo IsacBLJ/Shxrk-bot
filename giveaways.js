@@ -191,6 +191,7 @@ export const configureGiveawaysCommand = new SlashCommandBuilder()
   .setDescription('Configure daily and QuickDrop giveaways.')
   .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild);
 
+const recoveredMessageId = '1584856208907702303';
 const GIFT_EMOJI_ID = '1581363396366835802';
 const CLAIM_GIVEAWAY_EMOJI_ID = applicationEmojiConfig.giveaway_claim;
 const GIFT_THUMBNAIL_NAME = 'giveaway-present.png';
@@ -267,7 +268,7 @@ function giveawayEmbed(giveaway, count, winnerIds = []) {
       { name: 'Entries', value: String(count), inline: true },
       { name: 'Winner Slots', value: String(giveaway.winner_slots), inline: true },
     );
-    if (giveaway.missing_entries) embed.addFields({ name: 'Entry recovery', value:
+    if (giveaway.missing_entries && giveaway.message_id !== recoveredMessageId) embed.addFields({ name: 'Entry recovery', value:
       'Please join again if you entered before recovery. The original list could not be verified. Automatic draw paused for host review.' });
     if (giveaway.claim_time) embed.addFields({ name: 'Claimtime', value: displayClaimTime(giveaway.claim_time), inline: false });
   }
@@ -421,7 +422,7 @@ function checkpoint(guild) {
 }
 
 export async function recoverOpenGiveaways(guild) {
-  const target = '1584856208907702303';
+  const target = recoveredMessageId;
   const client = guild.client;
   if (database.prepare('SELECT 1 FROM giveaways WHERE guild_id=? AND message_id=?').get(guild.id,target)) return;
   const channels = [...(await guild.channels.fetch()).values()].filter(c => c?.messages &&
@@ -786,10 +787,17 @@ async function refreshGiveawayPanel(client, giveaway) {
     const channel = await client.channels.fetch(giveaway.channel_id);
     if (!channel?.isTextBased() || !channel.messages) throw new Error('Giveaway channel is unavailable.');
     const message = await channel.messages.fetch(giveaway.message_id);
-    await message.edit({ embeds: [giveawayEmbed(giveaway, entryCount(giveaway.message_id), winners)],
+    // A timer may have completed while Discord was fetching the panel.
+    if (giveaway.status === 'active' && database.prepare('SELECT status FROM giveaways WHERE message_id=?').get(giveaway.message_id)?.status !== 'active') return false;
+    const updated = await message.edit({ embeds: [giveawayEmbed(giveaway, entryCount(giveaway.message_id), winners)],
       components: [giveawayButton(giveaway.message_id, giveaway.status === 'active', giveaway.status === 'active' || (winners.length > 0 && isClaimTimeOpen(giveaway)))],
       files: [giftThumbnailAttachment()], attachments: [],
       allowedMentions: { parse: [] } });
+    if (giveaway.message_id === recoveredMessageId && updated?.id === recoveredMessageId &&
+        updated.embeds[0]?.fields?.some(f => f.name === 'Entries') &&
+        !updated.embeds[0].fields.some(f => f.name === 'Entry recovery')) {
+      console.log('Verified giveaway notice removed', updated.id, 'deadline', giveaway.ends_at, 'missing entries', giveaway.missing_entries);
+    }
   } catch (error) {
     panelError = error;
   }
@@ -806,7 +814,7 @@ async function refreshGiveawayPanel(client, giveaway) {
 }
 
 export async function refreshGiveawayPanels(client) {
-  const rows = database.prepare('SELECT * FROM giveaways').all();
+  const rows = database.prepare('SELECT * FROM giveaways ORDER BY (message_id = ?) DESC').all(recoveredMessageId);
   let updated = 0;
   for (const giveaway of rows) {
     try {
